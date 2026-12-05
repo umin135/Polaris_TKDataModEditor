@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "moveset/data/MotbinData.h"
 #include "moveset/data/CinematicManifest.h"
+#include "moveset/data/EffectManifest.h"
 #include "moveset/data/AnimNameDB.h"
 #include "moveset/data/AnmbinRebuild.h"
 #include "moveset/editor/AnimationManagerWindow.h"
@@ -268,7 +269,17 @@ private:
     bool                 m_dialogueWinOpen = false;
     int                  m_dialogueSel     = 0;
 
-    // Cinematics (camera redirect) sub-window: loads <folder>/polaris/cinematic.json, edits overrides.
+    // UE Data sub-window, top part: <folder>/polaris/effect.json (character BP + effect data
+    // asset) and sound.json (sound bank).
+    bool                 m_fxLoaded     = false;               // manifests read for current folder
+    EffectManifest       m_fx;
+    SoundManifest        m_snd;
+    std::string          m_fxEdit;                             // PolarisCharEffect field text
+    std::string          m_actorEdit;                          // PolarisCharActor field text
+    std::string          m_sndEdit;                            // PolarisCharSound field text
+    void                 RenderUeDataCharacterSection();
+
+    // UE Data sub-window, Cinematics part (camera redirect): <folder>/polaris/cinematic.json overrides.
     bool                 m_cineWinOpen  = false;
     bool                 m_cineLoaded   = false;               // manifest read for current folder
     CineManifest         m_cine;

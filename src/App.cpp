@@ -9,6 +9,7 @@
 #include "FbsDataDictUpdater.h"
 #include "RemoteDataUpdater.h"
 #include "moveset/data/CinematicSeqDB.h"
+#include "moveset/data/EffectDB.h"
 #include "fbsdata/data/ExternalItemIdIndex.h"
 #include "moveset/labels/LabelDB.h"
 #include "moveset/data/MovesetDataDict.h"
@@ -444,6 +445,10 @@ void App::RunInitThread()
             // Cinematic sequence list (existing camera cutscene assets) -- see CinematicSeqDB.h
             RemoteDataCheckAndUpdate(resDir, "cinematics");
             CinematicSeqDB::Get().Load(resDir + "\\cinematics\\data.json");
+
+            // Character effect data assets (read-only reference for the UE Data window) -- see EffectDB.h
+            RemoteDataCheckAndUpdate(resDir, "effects");
+            EffectDB::Get().Load(resDir + "\\effects\\data.json");
         }
 
         // No res/ copy (dev run): fall back to the repository's data/cinematics.
@@ -451,6 +456,11 @@ void App::RunInitThread()
             for (const auto& c : candidates) {
                 CinematicSeqDB::Get().Load(c + "\\..\\cinematics\\data.json");
                 if (CinematicSeqDB::Get().IsLoaded()) break;
+            }
+        if (!EffectDB::Get().IsLoaded())
+            for (const auto& c : candidates) {
+                EffectDB::Get().Load(c + "\\..\\effects\\data.json");
+                if (EffectDB::Get().IsLoaded()) break;
             }
     }
 
