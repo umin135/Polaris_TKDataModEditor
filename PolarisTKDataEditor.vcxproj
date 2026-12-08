@@ -167,6 +167,9 @@ xcopy /Y /Q "$(ProjectDir)data\fbsdatas\data.json"        "$(OutDir)res\fbsdatas
 if not exist "$(OutDir)res\cinematics\" mkdir "$(OutDir)res\cinematics\"
 xcopy /Y /Q "$(ProjectDir)data\cinematics\version.json"   "$(OutDir)res\cinematics\"
 xcopy /Y /Q "$(ProjectDir)data\cinematics\data.json"      "$(OutDir)res\cinematics\"
+if not exist "$(OutDir)res\effects\" mkdir "$(OutDir)res\effects\"
+xcopy /Y /Q "$(ProjectDir)data\effects\version.json"      "$(OutDir)res\effects\"
+xcopy /Y /Q "$(ProjectDir)data\effects\data.json"         "$(OutDir)res\effects\"
 xcopy /Y /Q "$(ProjectDir)data\app-version\version.json"  "$(OutDir)res\"
 if "$(Configuration)|$(Platform)"=="Release|x64" xcopy /Y /Q "$(OutDir)PolarisTKDataEditor.exe" "$(ProjectDir)_Release\"
 if "$(Configuration)|$(Platform)"=="Release|x64" xcopy /Y /E /Q "$(OutDir)res\" "$(ProjectDir)_Release\res\"</Command>
@@ -196,6 +199,9 @@ if "$(Configuration)|$(Platform)"=="Release|x64" xcopy /Y /E /Q "$(OutDir)res\" 
     <ClCompile Include="src\moveset\data\CinematicPaths.cpp" />
     <ClCompile Include="src\moveset\data\CinematicSeqDB.cpp" />
     <ClCompile Include="src\moveset\data\CinematicManifest.cpp" />
+    <ClCompile Include="src\moveset\data\EffectDB.cpp" />
+    <ClCompile Include="src\moveset\data\EffectManifest.cpp" />
+    <ClCompile Include="src\moveset\data\UePackageIndex.cpp" />
     <ClCompile Include="src\moveset\editor\MovesetEditorWindow.cpp" />
     <ClCompile Include="src\moveset\data\AnmbinData.cpp" />
     <ClCompile Include="src\moveset\data\MovesetDataDict.cpp" />
@@ -238,6 +244,10 @@ if "$(Configuration)|$(Platform)"=="Release|x64" xcopy /Y /E /Q "$(OutDir)res\" 
   <ItemGroup>
     <ClInclude Include="src\App.h" />
     <ClInclude Include="src\Config.h" />
+    <ClInclude Include="src\moveset\data\EffectDB.h" />
+    <ClInclude Include="src\moveset\data\EffectManifest.h" />
+    <ClInclude Include="src\moveset\data\MiniJson.h" />
+    <ClInclude Include="src\moveset\data\UePackageIndex.h" />
     <ClInclude Include="src\fbsdata\data\ModData.h" />
     <ClInclude Include="src\fbsdata\data\ExternalItemIdIndex.h" />
     <ClInclude Include="src\fbsdata\data\FieldNames.h" />

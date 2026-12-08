@@ -7,6 +7,9 @@
 #include "moveset/labels/LabelDB.h"
 #include "moveset/data/MovesetDataDict.h"
 #include "moveset/data/CinematicPaths.h"
+#include "moveset/data/EffectDB.h"
+#include "moveset/data/UePackageIndex.h"
+#include "Config.h"
 #include "moveset/data/EditorFieldLabel.h"
 #include "moveset/labels/FieldTooltips.h"
 #include "moveset/live/GameLiveEdit.h"
@@ -2674,19 +2677,9 @@ void MovesetEditorWindow::RenderMenuBar()
             if (ImGui::MenuItem("Parryable Moves",  nullptr, m_parryWinOpen))      m_parryWinOpen        = !m_parryWinOpen;
             if (ImGui::MenuItem("Dialogues",        nullptr, m_dialogueWinOpen))   m_dialogueWinOpen     = !m_dialogueWinOpen;
             {
-                // Cinematics is only meaningful once polaris/cinematic.json exists (created at extraction).
-                bool cineExists = false;
-                { FILE* cf = nullptr;
-                  if (fopen_s(&cf, (m_data.folderPath + "\\polaris\\cinematic.json").c_str(), "rb") == 0 && cf) {
-                      cineExists = true; fclose(cf);
-                  } }
-                if (!cineExists) ImGui::BeginDisabled();
-                if (ImGui::MenuItem("Cinematics",   nullptr, m_cineWinOpen))       m_cineWinOpen         = !m_cineWinOpen;
-                if (!cineExists) {
-                    ImGui::EndDisabled();
-                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                        ImGui::SetTooltip("No polaris/cinematic.json - re-extract this character to generate it.");
-                }
+                // UE Data: character BP / effect data asset (polaris/effect.json, can be created from
+                // defaults in the window) + cinematics (polaris/cinematic.json, created at extraction).
+                if (ImGui::MenuItem("UE Data",      nullptr, m_cineWinOpen))       m_cineWinOpen         = !m_cineWinOpen;
             }
             ImGui::EndMenu();
         }
@@ -2951,6 +2944,8 @@ void MovesetEditorWindow::SaveToFile()
     // Persist cinematic overrides/added-slots alongside the moveset (main thread: small + avoids a
     // race with the Cinematics window reading m_cine while the background motbin save runs).
     if (m_cineLoaded) SaveCineManifest(m_data.folderPath, m_cine);
+    if (m_fxLoaded && m_fx.loaded)  SaveEffectManifest(m_data.folderPath, m_fx);
+    if (m_fxLoaded && m_snd.loaded) SaveSoundManifest(m_data.folderPath, m_snd);
 
     m_saveState = SaveState::Saving;
 
@@ -3208,6 +3203,8 @@ void MovesetEditorWindow::RenderCloseConfirmModal()
     if (ImGui::Button("Save", ImVec2(76, 0)))
     {
         if (m_cineLoaded) SaveCineManifest(m_data.folderPath, m_cine);
+        if (m_fxLoaded && m_fx.loaded)  SaveEffectManifest(m_data.folderPath, m_fx);
+        if (m_fxLoaded && m_snd.loaded) SaveSoundManifest(m_data.folderPath, m_snd);
         if (SaveMotbin(m_data)) m_dirty = false;
         if (m_animNameDB.IsLoaded())
         {
@@ -6713,19 +6710,300 @@ static std::string CineRowName(const CineManifestEntry& e)
     return "Outro " + std::to_string(e.num);
 }
 
+// -------------------------------------------------------------
+//  UE Data window, character section: <folder>/polaris/effect.json
+//    PolarisCharActor  -- character BP class path (shown, not editable: the Loader does not
+//                         redirect the character BP yet; the field is kept in the file for later)
+//    PolarisCharEffect -- DA_CharacterEffect data asset the Loader loads in place of the slot
+//                         character's. Editing stores an "override"; the source stays in data_asset.
+//  The effect list is read-only reference data (EffectDB): custom assets come from UE modding.
+// -------------------------------------------------------------
+// Package presence (UePackageIndex) for the UE Data window.
+static std::string UePkgStatusLine(const std::string& path)
+{
+    UePackageIndex& idx = UePackageIndex::Get();
+    switch (idx.GetState()) {
+        case UePackageIndex::State::NotBuilt: return "Package check: game folder not set (Settings).";
+        case UePackageIndex::State::Building: return "Package check: scanning...";
+        case UePackageIndex::State::Failed:   return "Package check: " + idx.StatusText();
+        default: break;
+    }
+    UePkgHit h = idx.Find(path);
+    if (!h.found)        return "Not found in the game or in installed mods.";
+    if (h.alsoInGame)    return "In mod: " + h.container + "  (overrides the game's)";
+    if (h.mod)           return "In mod: " + h.container;
+    return "In game: " + h.container;
+}
+
+// Status mark: green check = game, orange check = mod, red X = missing
+// ("..." while scanning, "?" when the scan is unavailable). Ordered so max() = worst.
+enum class UePkgMark { Game = 0, Mod = 1, Missing = 2, Pending = 3, Unknown = 4 };
+
+static UePkgMark UePkgMarkFor(const std::string& path)
+{
+    UePackageIndex& idx = UePackageIndex::Get();
+    switch (idx.GetState()) {
+        case UePackageIndex::State::Building: return UePkgMark::Pending;
+        case UePackageIndex::State::Ready:    break;
+        default:                              return UePkgMark::Unknown;
+    }
+    UePkgHit h = idx.Find(path);
+    return !h.found ? UePkgMark::Missing : h.mod ? UePkgMark::Mod : UePkgMark::Game;
+}
+
+// Draws the mark in a frame-height square (an item: IsItemHovered works right after).
+static void UePkgDrawMark(UePkgMark m)
+{
+    const float  h  = ImGui::GetFrameHeight();
+    const ImVec2 p  = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(h, h));
+    ImDrawList* dl  = ImGui::GetWindowDrawList();
+    const float pad = h * 0.24f, sz = h - pad * 2.0f;
+    const ImVec2 a(p.x + pad, p.y + pad), b(p.x + h - pad, p.y + h - pad);
+    switch (m) {
+        case UePkgMark::Game:    ImGui::RenderCheckMark(dl, a, IM_COL32(90, 220, 110, 255), sz); break;
+        case UePkgMark::Mod:     ImGui::RenderCheckMark(dl, a, IM_COL32(255, 160, 40, 255), sz); break;
+        case UePkgMark::Missing: {
+            const ImU32 c = IM_COL32(240, 80, 70, 255);
+            const float t = (sz / 5.0f > 1.5f) ? sz / 5.0f : 1.5f;
+            dl->AddLine(a, b, c, t);
+            dl->AddLine(ImVec2(a.x, b.y), ImVec2(b.x, a.y), c, t);
+            break;
+        }
+        default: {
+            const char*  s  = (m == UePkgMark::Pending) ? "..." : "?";
+            const ImVec2 ts = ImGui::CalcTextSize(s);
+            dl->AddText(ImVec2(p.x + (h - ts.x) * 0.5f, p.y + (h - ts.y) * 0.5f),
+                        ImGui::GetColorU32(ImGuiCol_TextDisabled), s);
+            break;
+        }
+    }
+}
+
+static void UePkgStatusTag(const std::string& path)
+{
+    UePkgDrawMark(UePkgMarkFor(path));
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", UePkgStatusLine(path).c_str());
+}
+
+void MovesetEditorWindow::RenderUeDataCharacterSection()
+{
+    // Package presence index: built once on first use; Rescan after installing / removing mods.
+    {
+        UePackageIndex& idx = UePackageIndex::Get();
+        const std::string& root = Config::Get().data.gameRootDir;
+        const std::string paks = root.empty() ? std::string() : root + "\\Polaris\\Content\\Paks";
+        if (idx.GetState() == UePackageIndex::State::NotBuilt && !paks.empty()) idx.BuildAsync(paks);
+        ImGui::BeginDisabled(paks.empty() || idx.GetState() == UePackageIndex::State::Building);
+        if (ImGui::SmallButton("Rescan")) idx.BuildAsync(paks);
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("Re-read the game's and installed mods' package lists (Paks, incl. Mods / LogicMods).");
+        ImGui::SameLine();
+        if (paks.empty()) ImGui::TextDisabled("Package check: set the game folder in Settings.");
+        else              ImGui::TextDisabled("%s", idx.StatusText().c_str());
+        ImGui::Spacing();
+    }
+
+    if (!m_fxLoaded) {
+        m_fx        = LoadEffectManifest(m_data.folderPath);
+        m_snd       = LoadSoundManifest(m_data.folderPath);
+        m_fxEdit    = m_fx.EffectivePath();
+        m_actorEdit = m_fx.EffectiveActor();
+        m_sndEdit   = m_snd.EffectivePath();
+        m_fxLoaded  = true;
+    }
+
+    // Movesets extracted by an older editor have no effect.json and/or sound.json.
+    if (!m_fx.loaded || !m_snd.loaded) {
+        const char* missing = (!m_fx.loaded && !m_snd.loaded) ? "polaris/effect.json and sound.json"
+                            : !m_fx.loaded ? "polaris/effect.json" : "polaris/sound.json";
+        ImGui::TextWrapped("No %s for this moveset (extracted by an older editor version).", missing);
+        ImGui::BeginDisabled(m_data.charaCode.empty());
+        if (ImGui::Button("Create from defaults")) {
+            if (!m_fx.loaded) {
+                m_fx = MakeDefaultEffectManifest(m_data.charaCode);
+                if (m_fx.loaded) SaveEffectManifest(m_data.folderPath, m_fx);
+            }
+            if (!m_snd.loaded) {
+                m_snd = MakeDefaultSoundManifest(m_data.charaCode);
+                if (m_snd.loaded) SaveSoundManifest(m_data.folderPath, m_snd);
+            }
+            m_fxEdit    = m_fx.EffectivePath();
+            m_actorEdit = m_fx.EffectiveActor();
+            m_sndEdit   = m_snd.EffectivePath();
+        }
+        ImGui::EndDisabled();
+        if (m_data.charaCode.empty()) { ImGui::SameLine(); ImGui::TextDisabled("(moveset.ini has no OriginalCharacter)"); }
+        ImGui::Spacing();
+    }
+
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const float labelW = ImGui::CalcTextSize("PolarisCharActor").x + st.ItemSpacing.x * 2.0f;
+    const float tagW   = ImGui::GetFrameHeight();
+
+    // One editable path cell: the text is override || source (override in yellow), Reset clears
+    // the override, an edit equal to the source clears it too. Paths are stored as package paths.
+    auto pathCell = [&](const char* id, std::string& edit, std::string& overridePath, const std::string& source,
+                        const char* tip, bool enabled) {
+        const bool  ov     = !overridePath.empty();
+        const float resetW = (ov && enabled) ? ImGui::CalcTextSize("Reset").x + st.FramePadding.x * 2.0f + st.ItemSpacing.x : 0.0f;
+        char buf[512]; snprintf(buf, sizeof(buf), "%s", edit.c_str());
+        ImGui::PushID(id);
+        ImGui::BeginDisabled(!enabled);
+        if (ov) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.85f, 0.4f, 1.0f));
+        ImGui::SetNextItemWidth(-1.0f - resetW);
+        if (ImGui::InputText("##path", buf, sizeof(buf))) edit = buf;
+        const bool done = ImGui::IsItemDeactivatedAfterEdit();
+        if (ov) ImGui::PopStyleColor();
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !ImGui::IsItemActive())
+            ImGui::SetTooltip("%s\nPackage path (/Game/.../Name). Empty = source asset.\nsource: %s", tip, source.c_str());
+        if (done) {
+            const std::string v = UePackagePath(edit);   // "/Game/a/B.B" -> "/Game/a/B"
+            if (v.empty() || v == source) overridePath.clear();
+            else overridePath = v;
+            edit    = overridePath.empty() ? source : overridePath;
+            m_dirty = true;   // persisted with the moveset on Save
+        }
+        if (ov && enabled) {
+            ImGui::SameLine();
+            if (ImGui::Button("Reset")) { overridePath.clear(); edit = source; m_dirty = true; }
+        }
+        ImGui::PopID();
+    };
+
+    auto labelCell = [&](const char* label, bool enabled) {
+        ImGui::TableSetColumnIndex(0);
+        ImGui::AlignTextToFramePadding();
+        if (enabled) ImGui::TextUnformatted(label); else ImGui::TextDisabled("%s", label);
+    };
+
+    // The Loader requests "<package>.<name><suffix>"; longer paths are ignored.
+    auto loaderPathOk = [](const std::string& pkg, size_t suffixLen, size_t maxLen) {
+        const size_t slash = pkg.find_last_of('/');
+        const size_t name  = (slash == std::string::npos) ? pkg.size() : pkg.size() - slash - 1;
+        return pkg.compare(0, 6, "/Game/") == 0 && pkg.size() + 1 + name + suffixLen <= maxLen;
+    };
+    std::string badRows;
+
+    if (ImGui::BeginTable("##uechar", 3, ImGuiTableFlags_SizingFixedFit)) {
+        ImGui::TableSetupColumn("lbl", ImGuiTableColumnFlags_WidthFixed, labelW);
+        ImGui::TableSetupColumn("val", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("pkg", ImGuiTableColumnFlags_WidthFixed, tagW);
+
+        if (m_fx.loaded) {
+            // PolarisCharActor
+            ImGui::TableNextRow();
+            labelCell("PolarisCharActor", true);
+            ImGui::TableSetColumnIndex(1);
+            pathCell("actor", m_actorEdit, m_fx.charActorOverride, m_fx.charActor,
+                     "Character blueprint the Loader spawns in place of the slot character's\n"
+                     "(blueprint-driven effects such as move trails come with it).", true);
+            ImGui::TableSetColumnIndex(2);
+            UePkgStatusTag(m_fx.EffectiveActor());
+            if (!loaderPathOk(m_fx.EffectiveActor(), 2, 255)) badRows += " PolarisCharActor";
+
+            // PolarisCharEffect
+            ImGui::TableNextRow();
+            labelCell("PolarisCharEffect", true);
+            ImGui::TableSetColumnIndex(1);
+            pathCell("fx", m_fxEdit, m_fx.overridePath, m_fx.dataAsset,
+                     "Effect data asset the Loader loads in place of the slot character's.", true);
+            ImGui::TableSetColumnIndex(2);
+            UePkgStatusTag(m_fx.EffectivePath());
+            if (!loaderPathOk(m_fx.EffectivePath(), 0, 254)) badRows += " PolarisCharEffect";
+        }
+
+        if (m_snd.loaded) {
+            // PolarisCharSound
+            ImGui::TableNextRow();
+            labelCell("PolarisCharSound", true);
+            ImGui::TableSetColumnIndex(1);
+            pathCell("snd", m_sndEdit, m_snd.overridePath, m_snd.dataAsset,
+                     "Sound bank data asset (SDA_BankChara) the Loader loads in place of the slot character's.", true);
+            ImGui::TableSetColumnIndex(2);
+            UePkgStatusTag(m_snd.EffectivePath());
+            if (!loaderPathOk(m_snd.EffectivePath(), 0, 255)) badRows += " PolarisCharSound";
+        }
+        ImGui::EndTable();
+    }
+
+    if (!badRows.empty())
+        ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.40f, 1.0f),
+                           "The Loader ignores:%s (path must start with /Game/ and be at most ~250 characters).",
+                           badRows.c_str());
+
+    if (!m_fx.loaded) return;
+    const std::string& eff = m_fx.EffectivePath();
+
+    // Effect list of the data asset (read-only reference).
+    const EffectAssetInfo* info = EffectDB::Get().FindByPath(eff);
+    char hdr[96];
+    if (info) snprintf(hdr, sizeof(hdr), "Effects (%d)###uefxlist", (int)info->effects.size());
+    else      snprintf(hdr, sizeof(hdr), "Effects###uefxlist");
+    if (ImGui::CollapsingHeader(hdr)) {
+        if (!EffectDB::Get().IsLoaded()) {
+            ImGui::TextDisabled("Effect reference DB not loaded (res/effects/data.json).");
+        } else if (!info) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            ImGui::TextWrapped("Custom data asset: not in the reference DB. Its effect list is whatever "
+                               "the data asset in your UE mod contains.");
+            ImGui::TextWrapped("%s", UePkgStatusLine(eff).c_str());
+            ImGui::PopStyleColor();
+        } else {
+            std::string code = info->code;
+            for (char& c : code) c = (char)std::toupper((unsigned char)c);
+            ImGui::TextDisabled("Read-only reference: %s data asset (vanilla).", code.c_str());
+            const int   n    = (int)info->effects.size();
+            const float rows = (float)(n < 12 ? n : 12) + 1.5f;
+            const ImGuiTableFlags tf = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
+                                       ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollY;
+            if (ImGui::BeginTable("##uefx", 4, tf, ImVec2(0.0f, ImGui::GetTextLineHeightWithSpacing() * rows))) {
+                ImGui::TableSetupScrollFreeze(0, 1);
+                ImGui::TableSetupColumn("ID",    ImGuiTableColumnFlags_WidthFixed,  40.0f);
+                ImGui::TableSetupColumn("Kind",  ImGuiTableColumnFlags_WidthFixed,  70.0f);
+                ImGui::TableSetupColumn("Asset", ImGuiTableColumnFlags_WidthStretch);
+                ImGui::TableSetupColumn("Flags", ImGuiTableColumnFlags_WidthFixed, 150.0f);
+                ImGui::TableHeadersRow();
+                for (const EffectEntry& e : info->effects) {
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(0); ImGui::Text("%d", e.id);
+                    ImGui::TableSetColumnIndex(1);
+                    if (e.kind == "none") ImGui::TextDisabled("-");
+                    else                  ImGui::TextUnformatted(e.kind.c_str());
+                    ImGui::TableSetColumnIndex(2);
+                    if (e.name.empty()) ImGui::TextDisabled("(empty)");
+                    else {
+                        ImGui::TextUnformatted(e.name.c_str());
+                        if (ImGui::IsItemHovered() && !e.asset.empty()) ImGui::SetTooltip("%s", e.asset.c_str());
+                    }
+                    ImGui::TableSetColumnIndex(3); ImGui::TextUnformatted(e.flags.c_str());
+                }
+                ImGui::EndTable();
+            }
+        }
+    }
+}
+
 void MovesetEditorWindow::RenderSubWin_Cinematics()
 {
     // Keep m_cine in memory across window close (edits persist until the moveset is saved).
     if (!m_cineWinOpen) { m_cineHlGroup.clear(); m_cineScrollPending = false; return; }
     if (m_cineWinFocus) { m_cineWinFocus = false; return; } // skip one frame -> reappears focused
 
-    ImGui::SetNextWindowSize(ImVec2(780.0f, 520.0f), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin(WinId("Cinematics##blkwin").c_str(), &m_cineWinOpen,
+    ImGui::SetNextWindowSize(ImVec2(780.0f, 640.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin(WinId("UE Data##blkwin").c_str(), &m_cineWinOpen,
                       ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoDocking))
     {
         ImGui::End();
         return;
     }
+
+    RenderUeDataCharacterSection();
+
+    ImGui::Spacing();
+    ImGui::SeparatorText("Cinematics");
 
     if (!m_cineLoaded) LoadCinematicsManifest();
 
@@ -6761,7 +7039,10 @@ void MovesetEditorWindow::RenderSubWin_Cinematics()
                 } else {
                     ImGui::TableSetupColumn("Source", ImGuiTableColumnFlags_WidthStretch);
                 }
-                ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 26.0f);
+                // package mark + room for the "x" remove button of editor-added slots
+                const float lastW = ImGui::GetFrameHeight() + 2.0f + ImGui::CalcTextSize("x").x +
+                                    ImGui::GetStyle().FramePadding.x * 2.0f;
+                ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, lastW);
                 ImGui::TableHeadersRow();
 
                 const std::string g(group);
@@ -6868,11 +7149,29 @@ void MovesetEditorWindow::RenderSubWin_Cinematics()
                     int actCol = 3;
                     if (dual) { ImGui::TableSetColumnIndex(3); srcCellFor(r.p2, r.sub, r.num, "cam2p"); actCol = 4; }
 
-                    // action col: remove button for editor-added slots
+                    // last col: package presence of the row's sequence(s) (worst of P1/P2), then the
+                    // remove button for editor-added slots
                     ImGui::TableSetColumnIndex(actCol);
                     if (rep >= 0) {
+                        UePkgMark mark = UePkgMark::Game;
+                        std::string tip;
+                        for (int k : { r.p1, r.p2 }) {
+                            if (k < 0) continue;
+                            const CineManifestEntry& ce = m_cine.entries[k];
+                            const std::string& path = ce.overridePath.empty() ? ce.src : ce.overridePath;
+                            const UePkgMark m = UePkgMarkFor(path);
+                            if ((int)m > (int)mark) mark = m;
+                            if (!tip.empty()) tip += "\n";
+                            if (dual) tip += (k == r.p2 ? "P2: " : "P1: ");
+                            tip += UePkgStatusLine(path);
+                        }
+                        UePkgDrawMark(mark);
+                        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip.c_str());
                         CineManifestEntry& e = m_cine.entries[rep];
-                        if (e.added && ImGui::SmallButton("x")) { pendingRemoveGroup = e.group; pendingRemoveNum = e.num; }
+                        if (e.added) {
+                            ImGui::SameLine(0.0f, 2.0f);
+                            if (ImGui::SmallButton("x")) { pendingRemoveGroup = e.group; pendingRemoveNum = e.num; }
+                        }
                     }
                     ImGui::PopID();
                 }

@@ -7,6 +7,7 @@
 #include "moveset/data/AnimNameDB.h"
 #include "moveset/data/MotbinData.h"
 #include "moveset/data/CinematicPaths.h"
+#include "moveset/data/EffectManifest.h"
 #include "Config.h"
 #include "moveset/labels/LabelDB.h"
 #include "moveset/serialize/MotbinSerialize.h"
@@ -1342,6 +1343,25 @@ bool MovesetExtractor::ExtractToFile(int slotIndex,
         }
     }
 
+    // UE data: polaris/effect.json (source character's effect data asset + character BP path),
+    // read by the Loader's effect redirect. A re-extract keeps the user's override paths.
+    std::string fxInfo;
+    if (charaCode && charaCode[0])
+    {
+        EffectManifest fx = MakeDefaultEffectManifest(charaCode);
+        EffectManifest old = LoadEffectManifest(charFolder);
+        if (old.loaded) {
+            fx.overridePath      = old.overridePath;
+            fx.charActorOverride = old.charActorOverride;
+        }
+        SoundManifest snd = MakeDefaultSoundManifest(charaCode);
+        SoundManifest oldSnd = LoadSoundManifest(charFolder);
+        if (oldSnd.loaded) snd.overridePath = oldSnd.overridePath;
+        const bool okFx  = SaveEffectManifest(charFolder, fx);
+        const bool okSnd = SaveSoundManifest(charFolder, snd);
+        fxInfo = (okFx && okSnd) ? "  +effect.json +sound.json" : "  (effect.json / sound.json write failed)";
+    }
+
     // Verification step B: probe whether the live-game season-folder data chain is
     // populated in the current game mode. Writes .tkedit/cinematic_diag.txt.
     std::string diagInfo;
@@ -1349,6 +1369,6 @@ bool MovesetExtractor::ExtractToFile(int slotIndex,
         diagInfo = DiagnoseCinematicFolderData(m_proc, slot.charaId, charFolder);
 
     m_statusMsg = "Extracted -> TK8_" + slot.charaName + "  (" +
-                  std::to_string(bytes.size()) + " bytes)" + tkInfo + bakeInfo + animInfo + diagInfo + cineInfo;
+                  std::to_string(bytes.size()) + " bytes)" + tkInfo + bakeInfo + animInfo + diagInfo + cineInfo + fxInfo;
     return true;
 }
