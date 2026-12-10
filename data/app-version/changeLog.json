@@ -17,6 +17,7 @@
   "93": {"Log": "# Moveset Update\n- Corrected ParsedMove field types/names: damage_override (int16), anim_len_adj, hitbox floats (8) + hit_line_flag.\n- Updated Requirement / ExtraProp dictionary (Heat State, Heat Dash Charge, Heat Meter, Story Battle IDs, and related labels).\n- Improved param labels for Heat State slots and DLC Story Battle Numbers."},
   "94": {"Log": "# Moveset Update\n- Fixed some bugs in ParsedMove when creating a new empty move.\n- Revamped Input Sequence parsing and display."},
   "95": {"Log": "# Moveset Update\n- Fixed some bugs"},
-  "100": {"Log": "# Moveset Update\n- The existing Cinematics window has been merged into the new UE Data menu.\n- Added the UE Data feature. (Character BP, Effect DataAsset, SoundDataAsset and more can now be pointed to custom asset paths.)"}
+  "100": {"Log": "# Moveset Update\n- The existing Cinematics window has been merged into the new UE Data menu.\n- Added the UE Data feature. (Character BP, Effect DataAsset, SoundDataAsset and more can now be pointed to custom asset paths.)"},
+  "105": {"Log": "# Moveset Update\n- The Projectile tab has been improved.\n- A Moveset Editor has been added.\n(Movesets extracted previously already contain a moveset file (.mvl); it simply wasn't possible to edit or save them until now. With the newly added Moveset Editor, you can now edit and save these files.)"}
 }
 

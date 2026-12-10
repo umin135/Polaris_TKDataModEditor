@@ -579,6 +579,7 @@ void MovesetEditorWindow::PersistLayout()
         {"Projectiles##blkwin",     "Projectiles"},
         {"Input Sequences##blkwin", "InputSequences"},
         {"Parryable Moves##blkwin", "ParryableMoves"},
+        {"Movelist Editor##blkwin", "Movelist"},
     };
     for (const auto& w : kWins) {
         std::string full = WinId(w.title);
@@ -748,6 +749,7 @@ bool MovesetEditorWindow::Render()
     RenderSubWin_Dialogues();
     RenderSubWin_Cinematics();
     RenderSubWin_ReferenceFinder();
+    RenderSubWin_Movelist();
     RenderCommandCreator();
 
     // Animation Manager
@@ -2695,6 +2697,8 @@ void MovesetEditorWindow::RenderMenuBar()
         }
         if (ImGui::MenuItem("Reference Finder", nullptr, m_refFinder.open))
             m_refFinder.open = !m_refFinder.open;
+        if (ImGui::MenuItem("Movelist Editor", nullptr, m_mvlWin.open))
+            m_mvlWin.open = !m_mvlWin.open;
         ImGui::Separator();
         if (ImGui::MenuItem("Command Creator")) {
             m_cmdCreator.pendingOpen      = true;
@@ -2947,6 +2951,7 @@ void MovesetEditorWindow::SaveToFile()
     if (m_cineLoaded) SaveCineManifest(m_data.folderPath, m_cine);
     if (m_fxLoaded && m_fx.loaded)  SaveEffectManifest(m_data.folderPath, m_fx);
     if (m_fxLoaded && m_snd.loaded) SaveSoundManifest(m_data.folderPath, m_snd);
+    SaveMvl();   // moveset.mvl (Movelist Editor), only when edited
 
     m_saveState = SaveState::Saving;
 
@@ -3206,6 +3211,7 @@ void MovesetEditorWindow::RenderCloseConfirmModal()
         if (m_cineLoaded) SaveCineManifest(m_data.folderPath, m_cine);
         if (m_fxLoaded && m_fx.loaded)  SaveEffectManifest(m_data.folderPath, m_fx);
         if (m_fxLoaded && m_snd.loaded) SaveSoundManifest(m_data.folderPath, m_snd);
+        SaveMvl();
         if (SaveMotbin(m_data)) m_dirty = false;
         if (m_animNameDB.IsLoaded())
         {
@@ -6066,8 +6072,15 @@ void MovesetEditorWindow::RenderSubWin_Projectiles()
             {
                 auto grps = ComputeGroups(m_data.hitConditionBlock,
                     +[](const ParsedHitCondition& h)->bool{ return h.requirement_addr == 0; });
-                int gi = FindGroupOuter(grps, p.hit_condition_idx);
-                if (gi >= 0) { m_hitCondWinSel.outer = gi; m_hitCondWinSel.inner = 0; m_hitCondWinSel.scrollOuter = true; }
+                // Select the containing list and the entry in it (same as the cancel Go below).
+                for (int gi = 0; gi < (int)grps.size(); ++gi)
+                {
+                    if (p.hit_condition_idx < grps[gi].first || p.hit_condition_idx >= grps[gi].first + grps[gi].second) continue;
+                    m_hitCondWinSel.outer       = gi;
+                    m_hitCondWinSel.inner       = (int)(p.hit_condition_idx - grps[gi].first);
+                    m_hitCondWinSel.scrollOuter = true;
+                    break;
+                }
                 m_hitCondWinOpen  = true;
                 m_hitCondWinFocus = true;
             }
@@ -6075,12 +6088,22 @@ void MovesetEditorWindow::RenderSubWin_Projectiles()
             if (linkField(ProjectileLabel::Cancel, FieldTT::Projectile::Cancel, "##pj_c_idx", "##pj_c_go",
                           p.cancel_idx, cValid))
             {
+                // Projectile cancels point at an entry inside a cancel list (often not
+                // its first item), so select the containing list and the entry in it,
+                // the same way the Reference Finder's Go does.
                 auto grps = ComputeGroups(m_data.cancelBlock,
                     +[](const ParsedCancel& c)->bool{ return c.command == 0x8000; });
-                int gi = FindGroupOuter(grps, p.cancel_idx);
-                if (gi >= 0) { m_cancelsWin.cancelSel.outer = gi; m_cancelsWin.cancelSel.inner = 0; m_cancelsWin.cancelSel.scrollOuter = true; }
+                for (int gi = 0; gi < (int)grps.size(); ++gi)
+                {
+                    if (p.cancel_idx < grps[gi].first || p.cancel_idx >= grps[gi].first + grps[gi].second) continue;
+                    m_cancelsWin.cancelSel.outer       = gi;
+                    m_cancelsWin.cancelSel.inner       = (int)(p.cancel_idx - grps[gi].first);
+                    m_cancelsWin.cancelSel.scrollOuter = true;
+                    break;
+                }
                 m_cancelsWin.open         = true;
                 m_cancelsWin.pendingFocus = true;
+                m_cancelsWin.pendingTab   = 0;
             }
         }
         endCard();
@@ -6123,18 +6146,21 @@ void MovesetEditorWindow::RenderSubWin_Projectiles()
         }
         endCard();
 
-        // ---- Card 3: reactions ----
+        // ---- Card 3: reaction blocks {kind, unused, value} per trigger ----
         if (beginCard("##pj_c3"))
         {
-            ImGui::TextDisabled("reactions (end events)");
-            if (beginFieldTable("##pj_reac"))
+            ImGui::TextDisabled("reactions (by trigger)");
+            if (beginFieldTable("##pj_react"))
             {
                 for (const Field& f : kFields)
                 {
                     if (f.group != Group::Reaction) continue;
                     fieldRow(&f, f.arr, f.idx);
                     const size_t n = strlen(f.name);
-                    if (n > 5 && strcmp(f.name + n - 5, ".kind") == 0) hintRow(ReactionKindHint(p.u1[f.idx]));
+                    if (n > 5 && strcmp(f.name + n - 5, ".kind") == 0)
+                        hintRow(ReactionKindHint(p.u1[f.idx]));
+                    else if (n > 6 && strcmp(f.name + n - 6, ".value") == 0 && f.idx >= 2)
+                        hintRow(ReactionValueHint(p.u1[f.idx - 2], p.u1[f.idx]));
                 }
                 ImGui::EndTable();
             }
@@ -6155,6 +6181,755 @@ void MovesetEditorWindow::RenderSubWin_Projectiles()
                     ImGui::EndTable();
                 }
                 ImGui::TreePop();
+            }
+        }
+        endCard();
+    }
+    ImGui::EndChild();
+
+    ImGui::End();
+}
+
+// -------------------------------------------------------------
+//  Movelist Editor (Tools menu): <folder>/moveset.mvl, the Practice-mode command list.
+//  Left : entries (categories highlighted), same Insert / Duplicate / Remove menu as the
+//         property lists. Nothing refers to an entry by index, so no fixups are needed.
+//  Right: text keys, entry fields, demo (playable + inputs). Saved with File > Save.
+// -------------------------------------------------------------
+
+void MovesetEditorWindow::EnsureMvlLoaded()
+{
+    if (m_mvlTried) return;
+    m_mvlTried = true;
+    m_mvlDirty = false;
+    m_mvlSaveError.clear();
+    m_mvl = Mvl::File();
+    const std::string p = m_data.folderPath + "\\moveset.mvl";
+    if (GetFileAttributesA(p.c_str()) == INVALID_FILE_ATTRIBUTES) { m_mvl.error = "moveset.mvl not found in this moveset folder."; return; }
+    m_mvl.Load(p);
+}
+
+bool MovesetEditorWindow::SaveMvl()
+{
+    if (!m_mvlDirty || !m_mvl.loaded) return true;
+    std::string err;
+    if (!m_mvl.Save(m_data.folderPath + "\\moveset.mvl", err))
+    {
+        m_mvlSaveError = err;
+        return false;
+    }
+    m_mvlDirty = false;
+    m_mvlSaveError.clear();
+    return true;
+}
+
+// "TEXT_000_MOVELIST_NAME_AML_001" -> "NAME_AML_001" (other prefixes are shown whole)
+static std::string MvlShortKey(const std::string& k)
+{
+    static const char kPfx[] = "TEXT_000_MOVELIST_";
+    if (k.rfind(kPfx, 0) == 0) return k.substr(sizeof(kPfx) - 1);
+    return k;
+}
+
+
+static bool MvlContainsI(const std::string& hay, const char* needle)
+{
+    if (!needle[0]) return true;
+    auto lower = [](unsigned char c) { return (char)std::tolower(c); };
+    std::string h(hay), n(needle);
+    std::transform(h.begin(), h.end(), h.begin(), lower);
+    std::transform(n.begin(), n.end(), n.begin(), lower);
+    return h.find(n) != std::string::npos;
+}
+
+// New entry: a plain move row with empty text keys and no demo (vanilla moves look the same
+// apart from the keys).
+static Mvl::Displayable MvlNewEntry(Mvl::File& f)
+{
+    Mvl::Displayable d;
+    const uint32_t empty = f.InternString("");
+    for (int s = 0; s < Mvl::kTextSlots; ++s)
+        d.SetTextOff(s, (s == 12 || s == 15) ? Mvl::kNoString : empty);
+    d.SetPlayableId(-1);
+    d.SetPlayableCount(1);
+    d.SetU16(Mvl::kDispKind, 0);         // move
+    d.SetU16(Mvl::kDispDemoMode, 1);     // as on vanilla move rows
+    memset(d.raw + Mvl::kDispCharTable, 0xFF, 256);
+    return d;
+}
+
+// ---- Movelist Editor sections: the game finds each list by its row kind (+0x48); category
+//      rows (kind 8) belong to the section of the row after them. Kind-0 rows after the first
+//      combo sample are not part of the in-game move list, so they go to "Other".
+enum MvlSection { kMvlSecMoves, kMvlSecCombos, kMvlSecKey, kMvlSecSpecial, kMvlSecPractice, kMvlSecOther, kMvlSecCount };
+static const char* const kMvlSecNames[kMvlSecCount] = { "Move List", "Combos", "Key Moves", "Special Style", "Practice", "Other" };
+static const char* const kMvlSecTips[kMvlSecCount] = {
+    "Kind 0 rows before the combo samples: the in-game Move List.",
+    "Kind 0xA rows: combo samples (damage / difficulty shown in game).",
+    "Kind 0x10 rows: key moves (MOVELIST_MAIN_* keys, list mode 2).",
+    "Kind 0x14 rows: Special Style list (SPLIST_* commands, list mode 3).",
+    "Kind 0x12 / 0x13 rows: practice lists (TEXT_000_UI_PRACTICE_* keys).",
+    "Per-character tables (0xE), indexed list (0xF), assist key data (0x11), throws (0x15),\nkind-0 rows after the combos and unknown kinds.",
+};
+static const uint16_t kMvlSecBaseKind[kMvlSecCount] = { 0x0, 0xA, 0x10, 0x14, 0x12, 0x0 };
+
+static std::vector<int> MvlSections(const std::vector<Mvl::Displayable>& ents)
+{
+    const int n = (int)ents.size();
+    std::vector<int> sec(n, kMvlSecOther);
+    bool afterCombos = false;
+    for (int i = 0; i < n; ++i)
+    {
+        const uint16_t k = ents[i].Kind();
+        if (k == 0xA) afterCombos = true;
+        switch (k)
+        {
+        case 0x0:  sec[i] = afterCombos ? kMvlSecOther : kMvlSecMoves; break;
+        case 0xA:  sec[i] = kMvlSecCombos;   break;
+        case 0x10: sec[i] = kMvlSecKey;      break;
+        case 0x14: sec[i] = kMvlSecSpecial;  break;
+        case 0x12: case 0x13: sec[i] = kMvlSecPractice; break;
+        default:   sec[i] = kMvlSecOther;    break;
+        }
+    }
+    int next = kMvlSecOther;
+    for (int i = n - 1; i >= 0; --i)
+    {
+        if (ents[i].IsCategory()) sec[i] = next;
+        else next = sec[i];
+    }
+    return sec;
+}
+
+// Readable name of a row: JP name, else the short key.
+static std::string MvlRowTitle(const Mvl::File& f, const Mvl::Displayable& e)
+{
+    const bool cat = e.IsCategory();
+    std::string jp = f.Text(e.TextOff(cat ? 14 : 13));
+    if (!jp.empty()) return jp;
+    std::string key = f.Text(e.TextOff(cat ? 1 : 0));
+    return key.empty() ? std::string(cat ? "(category)" : "(no name)") : MvlShortKey(key);
+}
+
+void MovesetEditorWindow::RenderSubWin_Movelist()
+{
+    if (!m_mvlWin.open) return;
+    if (m_mvlWin.pendingFocus) { m_mvlWin.pendingFocus = false; return; }
+    EnsureMvlLoaded();
+
+    ImGui::SetNextWindowSize(LayoutStore::Get().GetWin("Movelist", 900.0f, 640.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin(WinId("Movelist Editor##blkwin").c_str(), &m_mvlWin.open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoDocking))
+    { ImGui::End(); return; }
+
+    static constexpr ImVec4 kBlockBg = {0.14f, 0.14f, 0.18f, 1.00f};
+    static constexpr ImVec4 kGreen   = {0.55f, 0.85f, 0.55f, 1.0f};
+    static constexpr ImVec4 kCatCol  = {0.55f, 0.75f, 1.00f, 1.0f};
+    static constexpr ImVec4 kWarn    = {1.00f, 0.75f, 0.35f, 1.0f};
+    static constexpr ImVec4 kErr     = {1.00f, 0.40f, 0.40f, 1.0f};
+
+    if (!m_mvl.loaded)
+    {
+        ImGui::TextColored(kErr, "%s", m_mvl.error.empty() ? "moveset.mvl could not be read." : m_mvl.error.c_str());
+        if (ImGui::Button("Retry")) m_mvlTried = false;
+        ImGui::End();
+        return;
+    }
+
+    auto touched = [&]() { m_mvlDirty = true; m_dirty = true; };
+    auto& ents = m_mvl.displayables;
+
+    // ---- status line ----
+    ImGui::TextDisabled("moveset.mvl   %d entries   %d demos   %d inputs",
+                        (int)ents.size(), (int)m_mvl.playables.size(), (int)m_mvl.inputs.size());
+    if (m_mvlDirty) { ImGui::SameLine(); ImGui::TextColored(kWarn, "  unsaved (File > Save)"); }
+    if (!m_mvlSaveError.empty()) { ImGui::SameLine(); ImGui::TextColored(kErr, "  save failed: %s", m_mvlSaveError.c_str()); }
+    {
+        const char* lbl = "Reload";
+        const float w = ImGui::CalcTextSize(lbl).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+        ImGui::SameLine(ImGui::GetContentRegionMax().x - w);
+        ImGui::BeginDisabled(m_mvlDirty);
+        if (ImGui::SmallButton(lbl)) m_mvlTried = false;
+        ImGui::EndDisabled();
+        ImGui::SetItemTooltip(m_mvlDirty ? "Save or discard the edits first." : "Read moveset.mvl from disk again.");
+    }
+    ImGui::Separator();
+
+    // =========================================================
+    //  Top: section tabs.  Below: rows of that section | fields
+    // =========================================================
+    // Section tabs span the whole window; the list | fields split sits under them.
+    const std::vector<int> secOf = MvlSections(ents);
+    // After a kind change the row may have moved to another section: follow it.
+    int forceSec = -1;
+    if (m_mvlWin.followSel)
+    {
+        m_mvlWin.followSel = false;
+        const int cur = m_mvlWin.selectedIdx;
+        if (cur >= 0 && cur < (int)ents.size() && secOf[cur] != m_mvlWin.section)
+        { forceSec = secOf[cur]; m_mvlWin.section = forceSec; m_mvlWin.scrollPending = true; }
+    }
+    // Tabs share the full row equally (tab items honor SetNextItemWidth).
+    const float tabW = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemInnerSpacing.x * (kMvlSecCount - 1)) / kMvlSecCount;
+    if (ImGui::BeginTabBar("##mvl_sec", ImGuiTabBarFlags_FittingPolicyShrink))
+    {
+        for (int sct = 0; sct < kMvlSecCount; ++sct)
+        {
+            int n = 0;
+            for (int v : secOf) if (v == sct) ++n;
+            char tl[48]; snprintf(tl, sizeof(tl), "%s (%d)###mvls%d", kMvlSecNames[sct], n, sct);
+            ImGui::SetNextItemWidth(tabW);
+            if (ImGui::BeginTabItem(tl, nullptr, forceSec == sct ? ImGuiTabItemFlags_SetSelected : 0))
+            {
+                // (skipped on the frame a section is forced: the old tab still reports active)
+                if (forceSec < 0 && m_mvlWin.section != sct)
+                {
+                    m_mvlWin.section = sct;
+                    // keep the selection inside the visible section
+                    const int cur = m_mvlWin.selectedIdx;
+                    if (cur < 0 || cur >= (int)ents.size() || secOf[cur] != sct)
+                    {
+                        m_mvlWin.selectedIdx = -1;
+                        for (int i = 0; i < (int)ents.size(); ++i)
+                            if (secOf[i] == sct && !ents[i].IsCategory()) { m_mvlWin.selectedIdx = i; break; }
+                        m_mvlWin.scrollPending = true;
+                    }
+                }
+                ImGui::EndTabItem();
+            }
+            ImGui::SetItemTooltip("%s", kMvlSecTips[sct]);
+        }
+        ImGui::EndTabBar();
+    }
+
+    float& leftW = SectionW("mvl_list", 300.0f);
+    ImGui::BeginChild("##mvllist", ImVec2(leftW, 0.0f), true);
+    {
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::InputTextWithHint("##mvl_filter", "filter (key / text)", m_mvlWin.filter, sizeof(m_mvlWin.filter));
+        ImGui::Separator();
+
+        const int curSec = m_mvlWin.section;
+        ListAction act = ListAction::None;
+        ImGui::BeginChild("##mvllist_sl", ImVec2(0, 0), false);
+        for (int i = 0; i < (int)ents.size(); ++i)
+        {
+            if (secOf[i] != curSec) continue;
+            const Mvl::Displayable& e = ents[i];
+            const bool cat = e.IsCategory();
+            const std::string key = m_mvl.Text(e.TextOff(cat ? 1 : 0));
+            const std::string jp  = m_mvl.Text(e.TextOff(cat ? 14 : 13));
+            if (m_mvlWin.filter[0] && !MvlContainsI(key, m_mvlWin.filter) && !MvlContainsI(jp, m_mvlWin.filter)
+                && !MvlContainsI(m_mvl.Text(e.TextOff(1)), m_mvlWin.filter))
+                continue;
+
+            std::string lbl;
+            if (cat) lbl = MvlRowTitle(m_mvl, e);
+            else
+            {
+                lbl = "#" + std::to_string(i) + "  ";
+                lbl += key.empty() ? std::string("(no name key)") : MvlShortKey(key);
+                if (!jp.empty()) lbl += "   " + jp;
+                // rows of the Other section carry their kind so the mixed lists stay readable
+                if (curSec == kMvlSecOther)
+                {
+                    const char* kn = Mvl::KindName(e.Kind());
+                    char kb[40];
+                    if (kn) snprintf(kb, sizeof(kb), "  <%s>", kn); else snprintf(kb, sizeof(kb), "  <kind 0x%X>", (unsigned)e.Kind());
+                    lbl += kb;
+                }
+            }
+
+            ImGui::PushID(i);
+            const bool sel = (m_mvlWin.selectedIdx == i);
+            if (cat)
+            {
+                // category = section heading: tinted full-width row, rows below indented
+                ImGui::PushStyleColor(ImGuiCol_Header, sel ? ImVec4(0.26f, 0.36f, 0.55f, 1.0f) : ImVec4(0.18f, 0.22f, 0.32f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_Text, kCatCol);
+                if (ImGui::Selectable(lbl.c_str(), true, ImGuiSelectableFlags_None, ImVec2(0, ListRowHeight()))) m_mvlWin.selectedIdx = i;
+                ImGui::PopStyleColor(2);
+            }
+            else
+            {
+                ImGui::Indent(10.0f);
+                if (ImGui::Selectable(lbl.c_str(), sel, ImGuiSelectableFlags_None, ImVec2(0, ListRowHeight()))) m_mvlWin.selectedIdx = i;
+                ImGui::Unindent(10.0f);
+            }
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) m_mvlWin.selectedIdx = i;
+            { ListAction a = OuterListContextMenu("Entry"); if (a != ListAction::None) act = a; }
+            if (sel && m_mvlWin.scrollPending) { ImGui::SetScrollHereY(0.5f); m_mvlWin.scrollPending = false; }
+            ImGui::PopID();
+        }
+        { ListAction a = OuterListBgMenu("##mvlbg", "Entry"); if (a != ListAction::None) act = a; }
+        ImGui::EndChild();
+
+        // ---- apply (nothing refers to a row by index, so no fixups) ----
+        const int  cur    = m_mvlWin.selectedIdx;
+        const bool hasSel = cur >= 0 && cur < (int)ents.size() && secOf[cur] == curSec;
+        if (act == ListAction::Insert)
+        {
+            // New row goes after the selection (or after the section's last row) and takes the
+            // section's kind, so it lands in the list it was added to.
+            int at = -1;
+            if (hasSel) at = cur + 1;
+            else { for (int i = 0; i < (int)ents.size(); ++i) if (secOf[i] == curSec) at = i + 1; }
+            if (at < 0) at = (int)ents.size();
+            Mvl::Displayable d = MvlNewEntry(m_mvl);
+            uint16_t kind = kMvlSecBaseKind[curSec];
+            if (hasSel && !ents[cur].IsCategory()) kind = ents[cur].Kind();
+            d.SetU16(Mvl::kDispKind, kind);
+            m_mvl.InsertDisplayable(at, d);
+            m_mvlWin.selectedIdx = at; m_mvlWin.scrollPending = true; touched();
+        }
+        else if (act == ListAction::Duplicate && hasSel)
+        {
+            const Mvl::Displayable copy = ents[cur];      // shares the demos; "Make unique" splits them
+            m_mvl.InsertDisplayable(cur + 1, copy);
+            m_mvlWin.selectedIdx = cur + 1; m_mvlWin.scrollPending = true; touched();
+        }
+        else if (act == ListAction::Remove && hasSel)
+        {
+            m_mvl.RemoveDisplayable(cur);                  // its demos stay (unused demos are harmless)
+            const std::vector<int> after = MvlSections(ents);
+            int next = -1;
+            for (int i = (std::min)(cur, (int)ents.size() - 1); i >= 0; --i)
+                if (after[i] == curSec) { next = i; break; }
+            m_mvlWin.selectedIdx = next; touched();
+        }
+    }
+    ImGui::EndChild();
+    VSplitter("##mvl_sp", &leftW, 160.0f, 320.0f);
+
+    // =========================================================
+    //  Right: detail
+    // =========================================================
+    ImGui::BeginChild("##mvldetail", ImVec2(0.0f, 0.0f), false);
+    const int sel = m_mvlWin.selectedIdx;
+    if (sel >= 0 && sel < (int)ents.size())
+    {
+        Mvl::Displayable& e = ents[sel];
+
+        auto beginCard = [&](const char* id) -> bool {
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, kBlockBg);
+            return ImGui::BeginChild(id, ImVec2(-1.0f, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+        };
+        auto endCard = [&]() { ImGui::EndChild(); ImGui::PopStyleColor(); ImGui::Spacing(); };
+        auto beginFieldTable = [](const char* id) -> bool {
+            if (!ImGui::BeginTable(id, 2, ImGuiTableFlags_SizingFixedFit, ImVec2(-1.0f, 0.0f))) return false;
+            ImGui::TableSetupColumn("##l", ImGuiTableColumnFlags_WidthFixed);
+            ImGui::TableSetupColumn("##v", ImGuiTableColumnFlags_WidthStretch);
+            return true;
+        };
+        auto hintRow = [&](const char* hint) {
+            if (!hint) return;
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(1);
+            ImGui::TextColored(kGreen, "%s", hint);
+        };
+
+        // ---- text slot row: edits intern the string (existing offset or appended) ----
+        auto textRow = [&](int slot, const char* lbl, const char* tip) {
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0); ImGui::TextDisabled("%s", lbl); ShowFieldTooltip(FieldTooltip{ tip });
+            ImGui::TableSetColumnIndex(1);
+            const uint32_t off = e.TextOff(slot);
+            const std::string cur = m_mvl.Text(off);
+            char buf[512]; snprintf(buf, sizeof(buf), "%s", cur.c_str());
+            char id[24]; snprintf(id, sizeof(id), "##mvl_t%d", slot);
+            ImGui::SetNextItemWidth(-1.0f);
+            ImGui::InputTextWithHint(id, off == Mvl::kNoString ? "(none)" : "", buf, sizeof(buf));
+            if (ImGui::IsItemDeactivatedAfterEdit() && (cur != buf || off == Mvl::kNoString))
+            {
+                const uint32_t nOff = m_mvl.InternString(buf);
+                e.SetTextOff(slot, nOff);
+                // The per-layout command slots (4..11) normally repeat the command key: keep
+                // the ones that matched the old key in step.
+                if (slot == 1)
+                    for (int s = 4; s <= 11; ++s)
+                        if (e.TextOff(s) == off) e.SetTextOff(s, nOff);
+                touched();
+            }
+        };
+
+        // ---- Card 0: header (what this row is, at a glance) ----
+        if (beginCard("##mvl_c0"))
+        {
+            if (g_fontBold) ImGui::PushFont(g_fontBold);
+            ImGui::TextUnformatted(MvlRowTitle(m_mvl, e).c_str());
+            if (g_fontBold) ImGui::PopFont();
+            const char* kn = Mvl::KindName(e.Kind());
+            char kb[48];
+            if (kn) snprintf(kb, sizeof(kb), "%s", kn); else snprintf(kb, sizeof(kb), "kind 0x%X", (unsigned)e.Kind());
+            ImGui::TextDisabled("#%d   %s", sel, kb);
+            if (e.PlayableId() >= 0)
+            {
+                ImGui::SameLine();
+                const int c = (std::max)(1, e.PlayableCount());
+                if (c > 1) ImGui::TextDisabled("   demos #%d-#%d", e.PlayableId(), e.PlayableId() + c - 1);
+                else       ImGui::TextDisabled("   demo #%d", e.PlayableId());
+            }
+            // chips for the flag bytes that are set
+            struct Chip { size_t off; const char* name; };
+            static const Chip kChips[] = {
+                { 0x14C, "icon 1" }, { 0x14F, "icon 2" }, { 0x14D, "icon 3" }, { 0x150, "icon 4" }, { 0x154, "icon 5" },
+            };
+            bool first = true;
+            for (const Chip& c : kChips)
+            {
+                if (!e.raw[c.off]) continue;
+                if (!first) ImGui::SameLine();
+                first = false;
+                ImGui::TextColored(kGreen, "[%s: %d]", c.name, e.raw[c.off]);
+            }
+            if (e.raw[Mvl::kDispDamage])
+            {
+                if (!first) ImGui::SameLine();
+                ImGui::TextColored(kGreen, "[damage %d]", e.raw[Mvl::kDispDamage]);
+            }
+        }
+        endCard();
+
+        // ---- Card 1: text ----
+        if (beginCard("##mvl_c1"))
+        {
+            ImGui::TextDisabled("text (GTB keys)");
+            if (beginFieldTable("##mvl_text"))
+            {
+                textRow(0,  "name key",    "GTB text key of the move name, e.g. TEXT_000_MOVELIST_NAME_AML_001.\n[data] slot 0 (+0x00).");
+                textRow(1,  "command key", "GTB text key of the command shown under the name.\nSlots 4-11 normally repeat it; editing here updates the ones that matched.\n[data] slot 1 (+0x04).");
+                textRow(2,  "name 2 key",  "Second name key (NAME2_...). Empty in many entries.\n[data] slot 2 (+0x08).");
+                textRow(3,  "remarks key", "GTB text key of the remarks line (REMARKS_...).\n[data] slot 3 (+0x0C).");
+                textRow(13, "JP name",     "Developers' Japanese name kept in the file.\nThe game shows the GTB text of the keys above.\n[data] slot 13 (+0x34).");
+                textRow(14, "JP text",     "Developers' Japanese command / description text.\n[data] slot 14 (+0x38).");
+                ImGui::EndTable();
+            }
+            if (ImGui::TreeNodeEx("other text slots##mvl_tother", ImGuiTreeNodeFlags_SpanAvailWidth))
+            {
+                if (beginFieldTable("##mvl_text2"))
+                {
+                    static const char* kLbl[8] = { "command [4]", "command [5]", "command [6]", "command [7]",
+                                                   "command [8]", "command [9]", "command [10]", "command [11]" };
+                    for (int s = 4; s <= 11; ++s)
+                        textRow(s, kLbl[s - 4], "Command key copy (one per controller layout / language?).\n[data] Equal to slot 1 in vanilla entries.");
+                    textRow(12, "slot 12", "[data] None in most entries.");
+                    textRow(15, "slot 15", "[data] None in most entries.");
+                    ImGui::EndTable();
+                }
+                ImGui::TreePop();
+            }
+        }
+        endCard();
+
+        // ---- Card 2: properties ----
+        if (beginCard("##mvl_c2"))
+        {
+            if (beginFieldTable("##mvl_entry"))
+            {
+                // kind as a named combo (raw value kept for unknown kinds)
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0); ImGui::TextDisabled("kind");
+                ShowFieldTooltip(FieldTooltip{
+                    "[code] Row kind (+0x48, u16): which list the row belongs to. The game finds each list\n"
+                    "by scanning for its kind; category rows (8) right before a section belong to it.\n"
+                    "Changing it moves the row to another section tab." });
+                ImGui::TableSetColumnIndex(1);
+                {
+                    static const uint16_t kKinds[] = { 0x0, 0x8, 0xA, 0xE, 0xF, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15 };
+                    const uint16_t kind = e.Kind();
+                    char prev[64];
+                    const char* kn = Mvl::KindName(kind);
+                    if (kn) snprintf(prev, sizeof(prev), "0x%X  %s", (unsigned)kind, kn);
+                    else    snprintf(prev, sizeof(prev), "0x%X  (unknown)", (unsigned)kind);
+                    ImGui::SetNextItemWidth(-1.0f);
+                    if (ImGui::BeginCombo("##mvl_kind", prev))
+                    {
+                        for (uint16_t k : kKinds)
+                        {
+                            char it[64]; snprintf(it, sizeof(it), "0x%X  %s", (unsigned)k, Mvl::KindName(k));
+                            if (ImGui::Selectable(it, k == kind)) { e.SetU16(Mvl::kDispKind, k); m_mvlWin.followSel = true; touched(); }
+                        }
+                        ImGui::EndCombo();
+                    }
+                }
+
+                uint16_t mode = e.U16(Mvl::kDispDemoMode);
+                if (RowU16Edit("##mvl_mode", "demo mode", mode, FieldTooltip{
+                        "[code] +0x4A (u16). 2 or 4: one of the row's demos is picked at random (sub_14190FAD0).\n"
+                        "3 / 4: extra checks in the demo loop (sub_14190D900).\n"
+                        "[data] 1 on vanilla move rows, 0 on most others, 3 on some." }))
+                { e.SetU16(Mvl::kDispDemoMode, mode); touched(); }
+                if (mode == 2 || mode == 4) hintRow("random demo");
+                ImGui::EndTable();
+            }
+
+            // flag bytes, two per line
+            struct BF { size_t off; const char* lbl; const char* tip; };
+            static const BF kBF[] = {
+                { 0x14C, "icon 1",       "[code] +0x14C, icon filter 1 (row shown when non-zero).\n[data] Values 1-5. Power-crush-like moves (Heat Burst, 'effective vs high/mid attacks')." },
+                { 0x14F, "icon 2",       "[code] +0x14F, icon filter 2.\n[data] Values 1-4. 'Effective vs sidestep' (homing), throws." },
+                { 0x14D, "icon 3",       "[code] +0x14D, icon filter 3.\n[data] Values 1-5. Low parries, combo starters." },
+                { 0x150, "icon 4",       "[code] +0x150, icon filter 4.\n[data] Values 1-5. Heat activation (Heat Engagers)." },
+                { 0x154, "icon 5",       "[code] +0x154, icon filter 5.\n[data] Rare; Rage Arts and a few others." },
+                { 0x14E, "+0x14E",       "[data] Values 1-5. Low parries, combo starters. Not used by the icon filter." },
+                { 0x151, "damage",       "[code] +0x151. Shown as $damage on combo-sample rows (sub_145E70B50).\n[data] Also set on most move rows (10, 12, 15, 20 ...)." },
+                { 0x152, "group key",    "[code] +0x152. Key the lookups search for: combo-sample category id,\nper-character table index, indexed-list id (sub_141907970 / sub_141907DF0)." },
+                { 0x156, "filter block", "[code] +0x156. Non-zero: the row never matches an icon filter.\n[data] Values 1-3 on some move rows." },
+                { 0x155, "+0x155",       "[code] Read by sub_1419104D0.\n[data] Per-character table and indexed-list rows." },
+                { 0x153, "+0x153",       "[data] Only on per-character table rows (1 / 3)." },
+            };
+            if (ImGui::BeginTable("##mvl_flags", 4, ImGuiTableFlags_SizingFixedFit, ImVec2(-1.0f, 0.0f)))
+            {
+                ImGui::TableSetupColumn("##l1", ImGuiTableColumnFlags_WidthFixed);
+                ImGui::TableSetupColumn("##v1", ImGuiTableColumnFlags_WidthStretch);
+                ImGui::TableSetupColumn("##l2", ImGuiTableColumnFlags_WidthFixed);
+                ImGui::TableSetupColumn("##v2", ImGuiTableColumnFlags_WidthStretch);
+                for (int k = 0; k < (int)(sizeof(kBF) / sizeof(kBF[0])); ++k)
+                {
+                    const BF& f = kBF[k];
+                    ImGui::TableNextColumn();
+                    ImGui::AlignTextToFramePadding();
+                    if (e.raw[f.off]) ImGui::TextUnformatted(f.lbl); else ImGui::TextDisabled("%s", f.lbl);
+                    ShowFieldTooltip(FieldTooltip{ f.tip });
+                    ImGui::TableNextColumn();
+                    int v = e.raw[f.off];
+                    char id[24]; snprintf(id, sizeof(id), "##mvl_b%zx", f.off);
+                    ImGui::SetNextItemWidth(-1.0f);
+                    if (ImGui::InputInt(id, &v, 0, 0)) { e.raw[f.off] = (uint8_t)(std::max)(0, (std::min)(v, 255)); touched(); }
+                }
+                ImGui::EndTable();
+            }
+
+            if (e.HasCharTable() && ImGui::TreeNodeEx("per-character table##mvl_ct", ImGuiTreeNodeFlags_SpanAvailWidth))
+            {
+                ImGui::TextDisabled("+0x4C int16[128] by character id (90 / 91 = special forms); meaning unknown");
+                ImGui::SetItemTooltip("[code] sub_141907AD0: value = table[character id]; the row is found by its group key.");
+                if (ImGui::BeginTable("##mvl_ct_t", 6, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_BordersInnerV))
+                {
+                    for (int k = 0; k < 128; ++k)
+                    {
+                        const size_t off = Mvl::kDispCharTable + (size_t)k * 2;
+                        const int16_t v = (int16_t)e.U16(off);
+                        if (v == -1 && k > 0 && (int16_t)e.U16(off - 2) == -1) continue;
+                        ImGui::TableNextColumn();
+                        ImGui::PushID(k);
+                        ImGui::AlignTextToFramePadding();
+                        ImGui::TextDisabled("%3d", k); ImGui::SameLine();
+                        int t = v;
+                        ImGui::SetNextItemWidth(ImGui::CalcTextSize("-00000").x + ImGui::GetStyle().FramePadding.x * 2.0f);
+                        if (ImGui::InputInt("##v", &t, 0, 0)) { e.SetU16(off, (uint16_t)(int16_t)(std::max)(-32768, (std::min)(t, 32767))); touched(); }
+                        ImGui::PopID();
+                    }
+                    ImGui::EndTable();
+                }
+                ImGui::TreePop();
+            }
+            if (ImGui::TreeNodeEx("other fields##mvl_other", ImGuiTreeNodeFlags_SpanAvailWidth))
+            {
+                if (beginFieldTable("##mvl_other_t"))
+                {
+                    uint32_t u40 = e.U32(0x40);
+                    if (RowU32Edit("##mvl_u40", "+0x40", u40, FieldTooltip{ "[data] 0 in almost every entry." }))
+                    { e.SetU32(0x40, u40); touched(); }
+                    ImGui::EndTable();
+                }
+                ImGui::TreePop();
+            }
+        }
+        endCard();
+
+        // ---- Card 3: demos (consecutive playables from +0x44, count at +0x46) ----
+        if (beginCard("##mvl_c3"))
+        {
+            int first = e.PlayableId();
+            int count = e.PlayableCount();
+            if (beginFieldTable("##mvl_demo_hdr"))
+            {
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0); ImGui::TextDisabled("first demo");
+                ShowFieldTooltip(FieldTooltip{ "[code] +0x44 (int16): first playable; -1 = none." });
+                ImGui::TableSetColumnIndex(1);
+                ImGui::SetNextItemWidth(-1.0f);
+                if (ImGui::InputInt("##mvl_pid", &first, 0, 0))
+                { first = (std::max)(-1, (std::min)(first, (int)m_mvl.playables.size() - 1)); e.SetPlayableId((int16_t)first); m_mvlWin.demoSel = 0; touched(); }
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0); ImGui::TextDisabled("demo count");
+                ShowFieldTooltip(FieldTooltip{ "[code] +0x46 (int16): number of consecutive playables this row uses.\nWith demo mode 2 / 4 one is picked at random.\n[data] 1 almost always, 2 on a few rows." });
+                ImGui::TableSetColumnIndex(1);
+                ImGui::SetNextItemWidth(-1.0f);
+                if (ImGui::InputInt("##mvl_pcnt", &count, 0, 0))
+                { count = (std::max)(0, (std::min)(count, 16)); e.SetPlayableCount(count); touched(); }
+                ImGui::EndTable();
+            }
+            first = e.PlayableId();
+            count = (std::max)(1, e.PlayableCount());
+            const bool valid = first >= 0 && first + count <= (int)m_mvl.playables.size();
+            if (first < 0 || !valid)
+            {
+                ImGui::TextDisabled(first < 0 ? "No demo." : "Demo range is out of bounds.");
+                if (first < 0 && !e.IsCategory())
+                {
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Add demo"))
+                    { e.SetPlayableId((int16_t)m_mvl.AddBlankPlayable()); e.SetPlayableCount(1); m_mvlWin.demoSel = 0; touched(); }
+                }
+            }
+            else
+            {
+                // shared check over the whole range
+                int maxRefs = 0;
+                for (int k = 0; k < count; ++k) maxRefs = (std::max)(maxRefs, m_mvl.PlayableRefCount(first + k));
+                if (maxRefs > 1)
+                {
+                    ImGui::TextColored(kWarn, "shared by %d entries", maxRefs);
+                    ImGui::SetItemTooltip("Edits here change every entry that uses these demos.");
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Make unique"))
+                    { e.SetPlayableId((int16_t)m_mvl.AddPlayableCopy(first, count)); touched(); }
+                    first = e.PlayableId();
+                }
+                if (count > 1)
+                {
+                    if (m_mvlWin.demoSel >= count) m_mvlWin.demoSel = 0;
+                    for (int k = 0; k < count; ++k)
+                    {
+                        char lb[24]; snprintf(lb, sizeof(lb), "demo #%d##dv%d", first + k, k);
+                        if (k) ImGui::SameLine();
+                        if (ImGui::RadioButton(lb, m_mvlWin.demoSel == k)) m_mvlWin.demoSel = k;
+                    }
+                }
+                else m_mvlWin.demoSel = 0;
+                const int pidSel = first + m_mvlWin.demoSel;
+                if (count == 1) ImGui::TextDisabled("demo #%d", pidSel);
+
+                Mvl::Playable& pl = m_mvl.playables[pidSel];
+                if (beginFieldTable("##mvl_play"))
+                {
+                    struct PF { size_t off; const char* lbl; const char* tip; };
+                    static const PF kPF[] = {
+                        { 0x00, "p2_action",   "[T7 name, TKMovesets2] Dummy (P2) action.\n[data] 0 in most demos; +0x00" },
+                        { 0x02, "distance",    "[T7 name, TKMovesets2] Starting distance.\n[data] 1800 in most demos; +0x02" },
+                        { 0x04, "p2_rotation", "[T7 name, TKMovesets2] Dummy rotation.\n[data] +0x04" },
+                        { 0x06, "+0x06",       "[code] 10: the demo loop checks the player's current move against three system moves.\n[data] 0 / 2 / others." },
+                        { 0x08, "+0x08",       "[data] Unknown (0 / 5 / 10 / 30 ...)." },
+                        { 0x0A, "+0x0A",       "[code] Non-zero: the demo first forces the system move sTRN_L00B (sub_14190D900).\n[data] 0 or 1." },
+                        { 0x0C, "+0x0C",       "[data] Always 0 in vanilla." },
+                        { 0x14, "has_rage",    "[T7 name, TKMovesets2] Starts with Rage.\n[data] 0 or 1; +0x14" },
+                        { 0x16, "+0x16",       "[code] Byte +0x17 bit 0: 60-frame lead-in before the inputs instead of 30.\n[data] 0 / 0x100 / 0x200 / 0x300." },
+                    };
+                    for (const PF& f : kPF)
+                    {
+                        uint16_t v = pl.U16(f.off);
+                        char id[24]; snprintf(id, sizeof(id), "##mvl_pf%zx", f.off);
+                        if (RowU16Edit(id, f.lbl, v, FieldTooltip{ f.tip })) { pl.SetU16(f.off, v); touched(); }
+                    }
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(0); ImGui::TextDisabled("inputs");
+                    ImGui::TableSetColumnIndex(1); ImGui::TextDisabled("%u from #%u", pl.InputCount(), pl.InputStart());
+                    ImGui::EndTable();
+                }
+
+                // inputs table: one row per input, direction / button bits as checkboxes
+                ImGui::Spacing();
+                ListAction inAct = ListAction::None; int inK = -1;
+                const int cnt   = pl.InputCount();
+                const int start = (int)pl.InputStart();
+                // sequence preview: "D/F+1 3f > N 10f > ...", total frames
+                {
+                    std::string seq; int total = 0;
+                    for (int k = 0; k < cnt && start + k < (int)m_mvl.inputs.size(); ++k)
+                    {
+                        const Mvl::Input& in = m_mvl.inputs[start + k];
+                        if (!seq.empty()) seq += "  >  ";
+                        seq += Mvl::InputLabel(in) + " " + std::to_string(in.frames) + "f";
+                        total += in.frames;
+                    }
+                    if (!seq.empty())
+                    {
+                        ImGui::TextDisabled("sequence (%d frames):", total);
+                        ImGui::PushTextWrapPos(0.0f);
+                        ImGui::TextColored(kGreen, "%s", seq.c_str());
+                        ImGui::PopTextWrapPos();
+                    }
+                }
+                const ImGuiTableFlags tf = ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV;
+                if (ImGui::BeginTable("##mvl_inputs", 12, tf, ImVec2(-1.0f, 0.0f)))
+                {
+                    ImGui::TableSetupColumn("#");
+                    ImGui::TableSetupColumn("input", ImGuiTableColumnFlags_WidthStretch);
+                    static const char* kDirH[4] = { "U", "F", "D", "B" };
+                    static const char* kBtnH[4] = { "1", "2", "3", "4" };
+                    for (auto* h : kDirH) ImGui::TableSetupColumn(h);
+                    for (auto* h : kBtnH) ImGui::TableSetupColumn(h);
+                    ImGui::TableSetupColumn("frames");
+                    ImGui::TableSetupColumn("hl");
+                    ImGui::TableHeadersRow();
+
+                    // button column -> bit (0x10 2, 0x20 4, 0x40 3, 0x80 1)
+                    static const uint8_t kBtnBit[4] = { 0x80, 0x10, 0x40, 0x20 };
+                    for (int k = 0; k < cnt && start + k < (int)m_mvl.inputs.size(); ++k)
+                    {
+                        Mvl::Input& in = m_mvl.inputs[start + k];
+                        ImGui::PushID(k);
+                        ImGui::TableNextRow();
+                        ImGui::TableSetColumnIndex(0);
+                        // Row-wide item only for the right-click menu: as tall as the checkboxes
+                        // (a text-height selectable left a half-covered strip) and a faint hover tint.
+                        char rl[16]; snprintf(rl, sizeof(rl), "%d", k);
+                        ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(1.f, 1.f, 1.f, 0.05f));
+                        ImGui::PushStyleColor(ImGuiCol_HeaderActive,  ImVec4(1.f, 1.f, 1.f, 0.08f));
+                        ImGui::Selectable(rl, false, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap,
+                                          ImVec2(0.0f, ImGui::GetFrameHeight()));
+                        ImGui::PopStyleColor(2);
+                        { ListAction a = OuterListContextMenu("Input"); if (a != ListAction::None) { inAct = a; inK = k; } }
+                        ImGui::TableSetColumnIndex(1);
+                        ImGui::AlignTextToFramePadding();
+                        ImGui::TextUnformatted(Mvl::InputLabel(in).c_str());
+                        for (int b = 0; b < 4; ++b)
+                        {
+                            ImGui::TableSetColumnIndex(2 + b);
+                            bool on = (in.directions & (0x10 << b)) != 0;
+                            char cid[12]; snprintf(cid, sizeof(cid), "##d%d", b);
+                            if (ImGui::Checkbox(cid, &on)) { in.directions ^= (uint8_t)(0x10 << b); touched(); }
+                        }
+                        for (int b = 0; b < 4; ++b)
+                        {
+                            ImGui::TableSetColumnIndex(6 + b);
+                            bool on = (in.buttons & kBtnBit[b]) != 0;
+                            char cid[12]; snprintf(cid, sizeof(cid), "##b%d", b);
+                            if (ImGui::Checkbox(cid, &on)) { in.buttons ^= kBtnBit[b]; touched(); }
+                        }
+                        ImGui::TableSetColumnIndex(10);
+                        {
+                            int v = in.frames;
+                            ImGui::SetNextItemWidth(ImGui::CalcTextSize("0000").x + ImGui::GetStyle().FramePadding.x * 2.0f);
+                            if (ImGui::InputInt("##fr", &v, 0, 0)) { in.frames = (uint8_t)(std::max)(0, (std::min)(v, 255)); touched(); }
+                            ImGui::SetItemTooltip("[code] Frames the input is held (the demo loop counts it down, sub_14190D900).");
+                        }
+                        ImGui::TableSetColumnIndex(11);
+                        {
+                            int v = in.highlight;
+                            ImGui::SetNextItemWidth(ImGui::CalcTextSize("000").x + ImGui::GetStyle().FramePadding.x * 2.0f);
+                            if (ImGui::InputInt("##hl", &v, 0, 0)) { in.highlight = (uint8_t)(std::max)(0, (std::min)(v, 255)); touched(); }
+                            ImGui::SetItemTooltip("[T7 name] trigger_highlight.\n[data] 0, 1 or 2.");
+                        }
+                        ImGui::PopID();
+                    }
+                    ImGui::EndTable();
+                }
+                if (cnt == 0) ImGui::TextDisabled("No inputs. Right-click here to add one.");
+                // Empty-area menu appends an input (works for an empty demo too)
+                if (ImGui::BeginPopupContextWindow("##mvl_inbg", ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems))
+                {
+                    if (ImGui::MenuItem("Insert New Input")) { inAct = ListAction::Insert; inK = cnt - 1; }
+                    ImGui::EndPopup();
+                }
+
+                if (inAct == ListAction::Insert)
+                { m_mvl.InsertInput(pidSel, inK + 1, Mvl::Input{}); touched(); }
+                else if (inAct == ListAction::Duplicate && inK >= 0)
+                { const Mvl::Input copy = m_mvl.inputs[start + inK]; m_mvl.InsertInput(pidSel, inK + 1, copy); touched(); }
+                else if (inAct == ListAction::Remove && inK >= 0)
+                { m_mvl.RemoveInput(pidSel, inK); touched(); }
             }
         }
         endCard();

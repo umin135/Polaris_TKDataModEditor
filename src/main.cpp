@@ -287,14 +287,36 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int)
             return ioRef.Fonts->AddFontFromMemoryTTF(data, (int)size, kFontSize, &cfg, kGlyphRanges);
         };
 
+        // Japanese fallback (merged into the font added just before): the move list keeps the
+        // developers' Japanese text. Only glyphs the main font lacks come from it; ImGui 1.92
+        // rasterizes them on demand, so the whole font costs nothing until used.
+        auto MergeJapaneseFallback = [&]()
+        {
+            static const char* kCandidates[] = {
+                "C:\\Windows\\Fonts\\YuGothM.ttc",
+                "C:\\Windows\\Fonts\\meiryo.ttc",
+                "C:\\Windows\\Fonts\\msgothic.ttc",
+            };
+            for (const char* path : kCandidates)
+            {
+                if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) continue;
+                ImFontConfig cfg;
+                cfg.MergeMode = true;
+                if (ioRef.Fonts->AddFontFromFileTTF(path, kFontSize, &cfg)) return;
+            }
+        };
+
         // Regular -- becomes the ImGui default font (index 0)
         ImFont* fontRegular = LoadFontFromResource(IDR_FONT_REGULAR);
         if (!fontRegular)
             ioRef.Fonts->AddFontDefault();
+        MergeJapaneseFallback();
 
         // Bold
         g_fontBold = LoadFontFromResource(IDR_FONT_BOLD);
-        if (!g_fontBold)
+        if (g_fontBold)
+            MergeJapaneseFallback();
+        else
             g_fontBold = ioRef.Fonts->Fonts[0]; // fallback to regular
     }
 

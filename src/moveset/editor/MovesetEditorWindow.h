@@ -4,6 +4,7 @@
 #include "moveset/data/EffectManifest.h"
 #include "moveset/data/AnimNameDB.h"
 #include "moveset/data/AnmbinRebuild.h"
+#include "moveset/data/MvlData.h"
 #include "moveset/editor/AnimationManagerWindow.h"
 #include <cstdint>
 #include <string>
@@ -66,6 +67,17 @@ public:
         bool        open         = false;
         bool        pendingFocus = false;  // one-frame: bring window to front
         TwoLevelSel sel;
+    };
+
+    struct MovelistWinState {
+        bool open          = false;
+        bool pendingFocus  = false;  // one-frame: bring window to front
+        int  selectedIdx   = 0;
+        bool scrollPending = false;
+        char filter[64]    = {};
+        int  demoSel       = 0;      // selected demo when a row has several
+        int  section       = 0;      // section tab (Move List / Combos / ...)
+        bool followSel     = false;  // switch to the selected row's section next frame
     };
 
     struct ProjectileWinState {
@@ -206,6 +218,9 @@ private:
     void RenderSubWin_Properties();
     void RenderSubWin_Throws();
     void RenderSubWin_Projectiles();
+    void RenderSubWin_Movelist();
+    void EnsureMvlLoaded();
+    bool SaveMvl();
     void RenderSubWin_InputSequences();
     void RenderSubWin_ParryableMoves();
     void RenderSubWin_Dialogues();
@@ -278,6 +293,13 @@ private:
     PropertiesWinState   m_propertiesWin;
     InputSeqWinState     m_inputSeqWin;
     ProjectileWinState   m_projectileWin;
+    // Movelist Editor (<folder>/moveset.mvl). Loaded when the window first opens; edits set
+    // m_dirty too, so File > Save / the close prompt write it with the rest.
+    MovelistWinState     m_mvlWin;
+    Mvl::File            m_mvl;
+    bool                 m_mvlTried = false;
+    bool                 m_mvlDirty = false;
+    std::string          m_mvlSaveError;
     ThrowsWinState       m_throwsWin;
     bool                 m_parryWinOpen   = false;
     TwoLevelSel          m_parryWinSel;
