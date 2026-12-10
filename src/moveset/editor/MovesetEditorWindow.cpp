@@ -8,6 +8,7 @@
 #include "moveset/data/MovesetDataDict.h"
 #include "moveset/data/CinematicPaths.h"
 #include "moveset/data/EffectDB.h"
+#include "moveset/labels/ProjectileFields.h"
 #include "moveset/data/UePackageIndex.h"
 #include "Config.h"
 #include "moveset/data/EditorFieldLabel.h"
@@ -5919,6 +5920,44 @@ void MovesetEditorWindow::RenderSubWin_Throws()
 //  Right panel : detail (hit_condition link, cancel link, u1[36], u2[16])
 // -------------------------------------------------------------
 
+// "Go ▶" button drawn like the Properties / Hit Conditions windows' GoButton lambdas.
+static float ProjGoButtonWidth()
+{
+    const ImGuiStyle& sty = ImGui::GetStyle();
+    return ImGui::CalcTextSize("Go ").x + ImGui::GetFrameHeight() * 0.38f + sty.FramePadding.x * 2.0f + 4.0f;
+}
+
+static bool ProjGoButton(const char* id, bool valid)
+{
+    const ImGuiStyle& sty = ImGui::GetStyle();
+    const float kArrowW = ImGui::GetFrameHeight() * 0.38f;
+    const float kBtnW   = ProjGoButtonWidth();
+    if (!valid) ImGui::BeginDisabled();
+    const float  hh  = ImGui::GetFrameHeight();
+    bool clicked     = ImGui::InvisibleButton(id, ImVec2(kBtnW, hh));
+    const ImVec2 p0  = ImGui::GetItemRectMin();
+    const ImVec2 p1  = ImGui::GetItemRectMax();
+    const bool   hov = ImGui::IsItemHovered();
+    const bool   act = ImGui::IsItemActive();
+    ImDrawList*  dl  = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(p0, p1,
+        ImGui::GetColorU32(act ? ImGuiCol_ButtonActive : hov ? ImGuiCol_ButtonHovered : ImGuiCol_Button),
+        sty.FrameRounding);
+    dl->AddRect(p0, p1, ImGui::GetColorU32(ImGuiCol_Border), sty.FrameRounding);
+    const ImU32  col    = ImGui::GetColorU32(ImGuiCol_Text);
+    const char*  txt    = "Go ";
+    const ImVec2 txtSz  = ImGui::CalcTextSize(txt);
+    const float  startX = p0.x + (kBtnW - (txtSz.x + kArrowW)) * 0.5f;
+    const float  midY   = (p0.y + p1.y) * 0.5f;
+    const float  arrowH = hh * 0.30f;
+    dl->AddText(ImVec2(startX, midY - txtSz.y * 0.5f), col, txt);
+    dl->AddTriangleFilled(ImVec2(startX + txtSz.x, midY - arrowH * 0.5f),
+                          ImVec2(startX + txtSz.x, midY + arrowH * 0.5f),
+                          ImVec2(startX + txtSz.x + kArrowW, midY), col);
+    if (!valid) ImGui::EndDisabled();
+    return clicked && valid;
+}
+
 void MovesetEditorWindow::RenderSubWin_Projectiles()
 {
     if (!m_projectileWin.open) return;
@@ -5928,39 +5967,53 @@ void MovesetEditorWindow::RenderSubWin_Projectiles()
     if (!ImGui::Begin(WinId("Projectiles##blkwin").c_str(), &m_projectileWin.open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoDocking))
     { ImGui::End(); return; }
 
+    using namespace ProjectileFields;
     auto& block = m_data.projectileBlock;
     float& leftW = SectionW("pj_list", 190.0f);
 
     ImGui::BeginChild("##pjlist", ImVec2(leftW, 0.0f), true);
     {
-        int pjTotal = (int)block.size();
-        ImGui::TextDisabled("Projectiles (%d)", pjTotal);        ImGui::Separator();
+        ImGui::TextDisabled("Projectiles (%d)", (int)block.size());
+        ImGui::Separator();
 
-        ListAction pendAct = ListAction::None; int pendK = -1; bool pendInsAfter = false;
-
+        // Same 3-item menu as the property lists (Insert New / Duplicate / Remove); the
+        // right-clicked row becomes the selection. Empty-area menu appends (empty list too).
+        ListAction outerAct = ListAction::None;
         ImGui::BeginChild("##pjlist_sl", ImVec2(0, 0), false);
         for (int i = 0; i < (int)block.size(); ++i)
         {
-            char lbl[20]; snprintf(lbl, sizeof(lbl), "#%d", i);
+            const ParsedProjectile& pj = block[i];
+            char lbl[48];
+            if (pj.u1[0] == 2081) snprintf(lbl, sizeof(lbl), "#%d  2081 fx%u", i, pj.u1[2]);
+            else                  snprintf(lbl, sizeof(lbl), "#%d  %u", i, pj.u1[0]);
             ImGui::PushID(i);
             bool sel = (m_projectileWin.selectedIdx == i);
-            if (ImGui::Selectable(lbl, sel, ImGuiSelectableFlags_AllowOverlap, ImVec2(0, ListRowHeight()))) m_projectileWin.selectedIdx = i;
+            if (ImGui::Selectable(lbl, sel, ImGuiSelectableFlags_None, ImVec2(0, ListRowHeight()))) m_projectileWin.selectedIdx = i;
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) m_projectileWin.selectedIdx = i;
+            ListAction a = OuterListContextMenu("Projectile");
+            if (a != ListAction::None) outerAct = a;
             if (sel && m_projectileWin.scrollPending)
             {
                 ImGui::SetScrollHereY(0.5f);
                 m_projectileWin.scrollPending = false;
             }
-            RowResult rr = ListRow(false, i > 0, i < (int)block.size() - 1, true, true, true, true, sel, /*insertOnly*/true);
-            if (rr.act != ListAction::None) { pendAct = rr.act; pendK = i; pendInsAfter = rr.insertAfter; }
             ImGui::PopID();
         }
+        { ListAction a = OuterListBgMenu("##pjbg", "Projectile"); if (a != ListAction::None) outerAct = a; }
         ImGui::EndChild();
 
-        // ---- Apply the deferred row action (flat, unreferenced) ----
-        if (pendAct != ListAction::None && pendK >= 0) {
+        // ---- Apply: every insert / duplicate / remove shifts the 0x827b references with it
+        //      (FixupRef_Projectile); removing a referenced projectile asks first. ----
+        const int  cur    = m_projectileWin.selectedIdx;
+        const bool hasSel = cur >= 0 && cur < (int)block.size();
+        if (outerAct == ListAction::Insert || (hasSel && (outerAct == ListAction::Duplicate || outerAct == ListAction::Remove)))
+        {
+            const int  rowK     = hasSel ? cur : (block.empty() ? 0 : (int)block.size() - 1);
+            const bool insAfter = !block.empty();      // new entry goes after the selection / at the end
             ParsedProjectile np{}; np.hit_condition_idx = 0xFFFFFFFF; np.cancel_idx = 0xFFFFFFFF;
-            ApplyRowActionFlat(this, m_data, m_dirty, m_projectileWin.selectedIdx, block, pendAct, pendK, pendInsAfter,
-                               nullptr, nullptr, nullptr, np, "Projectile", LiveTouch::Projectile);
+            ApplyRowActionFlat(this, m_data, m_dirty, m_projectileWin.selectedIdx, block, outerAct, rowK, insAfter,
+                               &FixupRef_Projectile, &CountRefs_Projectile, &SwapRefs_Projectile,
+                               np, "Projectile", LiveTouch::Projectile);
         }
     }
     ImGui::EndChild();
@@ -5968,63 +6021,143 @@ void MovesetEditorWindow::RenderSubWin_Projectiles()
     VSplitter("##pj_sp", &leftW, 90.0f, 220.0f);
 
     ImGui::BeginChild("##pjdetail", ImVec2(0.0f, 0.0f), false);
-    if (m_projectileWin.selectedIdx >= 0 && m_projectileWin.selectedIdx < (int)block.size())
+    const int selIdx = m_projectileWin.selectedIdx;
+    if (selIdx >= 0 && selIdx < (int)block.size())
     {
-        ParsedProjectile& p = m_data.projectileBlock[m_projectileWin.selectedIdx];
-        ImGui::TextDisabled("projectile #%d", m_projectileWin.selectedIdx); ImGui::Separator();
+        ParsedProjectile& p = m_data.projectileBlock[selIdx];
+        static constexpr ImVec4 kBlockBg = {0.14f, 0.14f, 0.18f, 1.00f};
+        static constexpr ImVec4 kGreen   = {0.55f, 0.85f, 0.55f, 1.0f};
+        static constexpr ImVec4 kPink    = {1.00f, 0.50f, 0.65f, 1.0f};
+        const ImGuiStyle& sty = ImGui::GetStyle();
+        const float btnW = ProjGoButtonWidth();
+        auto touched = [&]() { m_dirty = true; QueueLiveTouch(LiveTouch::Projectile, (uint32_t)selIdx); };
 
-        if (BeginPropTable("##pjdt"))
+
+        // Cards: same look as the Properties / Hit Conditions windows (bordered, kBlockBg).
+        auto beginCard = [&](const char* id) -> bool {
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, kBlockBg);
+            return ImGui::BeginChild(id, ImVec2(-1.0f, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+        };
+        auto endCard = [&]() { ImGui::EndChild(); ImGui::PopStyleColor(); ImGui::Spacing(); };
+        auto beginFieldTable = [](const char* id) -> bool {
+            if (!ImGui::BeginTable(id, 2, ImGuiTableFlags_SizingFixedFit, ImVec2(-1.0f, 0.0f))) return false;
+            ImGui::TableSetupColumn("##l", ImGuiTableColumnFlags_WidthFixed);
+            ImGui::TableSetupColumn("##v", ImGuiTableColumnFlags_WidthStretch);
+            return true;
+        };
+
+        // ---- Card 1: links (stacked label, input + Go) ----
+        auto linkField = [&](const char* lbl, const FieldTooltip& tt, const char* inId, const char* goId,
+                             uint32_t& v, bool valid) -> bool {
+            ImGui::PushStyleColor(ImGuiCol_Text, valid ? kGreen : kPink);
+            ImGui::TextUnformatted(lbl); ShowFieldTooltip(tt);
+            ImGui::PopStyleColor();
+            ImGui::SetNextItemWidth(-(btnW + sty.ItemSpacing.x));
+            int tmp = (v == 0xFFFFFFFF) ? -1 : (int)v;
+            if (ImGui::InputInt(inId, &tmp, 0, 0)) { v = (tmp < 0) ? 0xFFFFFFFF : (uint32_t)tmp; touched(); }
+            ImGui::SameLine();
+            return ProjGoButton(goId, valid);
+        };
+        if (beginCard("##pj_c1"))
         {
-            // hit_condition link
+            const bool hcValid = p.hit_condition_idx != 0xFFFFFFFF && p.hit_condition_idx < (uint32_t)m_data.hitConditionBlock.size();
+            if (linkField(ProjectileLabel::HitCondition, FieldTT::Projectile::HitCondition, "##pj_hc_idx", "##pj_hc_go",
+                          p.hit_condition_idx, hcValid))
             {
-                bool valid = (p.hit_condition_idx != 0xFFFFFFFF) &&
-                             (p.hit_condition_idx < (uint32_t)m_data.hitConditionBlock.size());
-                auto r = RowIdxEditLink("##pj_hc_idx", ProjectileLabel::HitCondition, p.hit_condition_idx, valid);
-                if (r.changed) m_dirty = true;
-                if (r.navigate)
-                {
-                    auto grps = ComputeGroups(m_data.hitConditionBlock,
-                        +[](const ParsedHitCondition& h)->bool{ return h.requirement_addr == 0; });
-                    int gi = FindGroupOuter(grps, p.hit_condition_idx);
-                    if (gi >= 0) { m_hitCondWinSel.outer = gi; m_hitCondWinSel.inner = 0; m_hitCondWinSel.scrollOuter = true; }
-                    m_hitCondWinOpen  = true;
-                    m_hitCondWinFocus = true;
-                }
+                auto grps = ComputeGroups(m_data.hitConditionBlock,
+                    +[](const ParsedHitCondition& h)->bool{ return h.requirement_addr == 0; });
+                int gi = FindGroupOuter(grps, p.hit_condition_idx);
+                if (gi >= 0) { m_hitCondWinSel.outer = gi; m_hitCondWinSel.inner = 0; m_hitCondWinSel.scrollOuter = true; }
+                m_hitCondWinOpen  = true;
+                m_hitCondWinFocus = true;
             }
-            // cancel link
+            const bool cValid = p.cancel_idx != 0xFFFFFFFF && p.cancel_idx < (uint32_t)m_data.cancelBlock.size();
+            if (linkField(ProjectileLabel::Cancel, FieldTT::Projectile::Cancel, "##pj_c_idx", "##pj_c_go",
+                          p.cancel_idx, cValid))
             {
-                bool valid = (p.cancel_idx != 0xFFFFFFFF) &&
-                             (p.cancel_idx < (uint32_t)m_data.cancelBlock.size());
-                auto r = RowIdxEditLink("##pj_c_idx", ProjectileLabel::Cancel, p.cancel_idx, valid);
-                if (r.changed) m_dirty = true;
-                if (r.navigate)
-                {
-                    auto grps = ComputeGroups(m_data.cancelBlock,
-                        +[](const ParsedCancel& c)->bool{ return c.command == 0x8000; });
-                    int gi = FindGroupOuter(grps, p.cancel_idx);
-                    if (gi >= 0) { m_cancelsWin.cancelSel.outer = gi; m_cancelsWin.cancelSel.inner = 0; m_cancelsWin.cancelSel.scrollOuter = true; }
-                    m_cancelsWin.open         = true;
-                    m_cancelsWin.pendingFocus = true;
-                }
+                auto grps = ComputeGroups(m_data.cancelBlock,
+                    +[](const ParsedCancel& c)->bool{ return c.command == 0x8000; });
+                int gi = FindGroupOuter(grps, p.cancel_idx);
+                if (gi >= 0) { m_cancelsWin.cancelSel.outer = gi; m_cancelsWin.cancelSel.inner = 0; m_cancelsWin.cancelSel.scrollOuter = true; }
+                m_cancelsWin.open         = true;
+                m_cancelsWin.pendingFocus = true;
             }
-            // u1[0]-u1[35]
-            for (int n = 0; n < 36; ++n)
-            {
-                char id[20], lbl[24];
-                snprintf(id,  sizeof(id),  "##pj_u1_%d", n);
-                snprintf(lbl, sizeof(lbl), ProjectileLabel::U1Fmt, n, n * 4);
-                if (RowHex32Edit(id, lbl, p.u1[n])) m_dirty = true;
-            }
-            // u2[0]-u2[15]
-            for (int n = 0; n < 16; ++n)
-            {
-                char id[20], lbl[24];
-                snprintf(id,  sizeof(id),  "##pj_u2_%d", n);
-                snprintf(lbl, sizeof(lbl), ProjectileLabel::U2Fmt, n, 0xA0 + n * 4);
-                if (RowHex32Edit(id, lbl, p.u2[n])) m_dirty = true;
-            }
-            ImGui::EndTable();
         }
+        endCard();
+
+        // ---- field rows (label | input), as in the Properties params card ----
+        char tipBuf[640];
+        auto fieldRow = [&](const Field* f, Arr arr, int idx) {
+            uint32_t& v = (arr == Arr::U1) ? p.u1[idx] : p.u2[idx];
+            const int off = (arr == Arr::U1) ? idx * 4 : 0xA0 + idx * 4;
+            char id[24]; snprintf(id, sizeof(id), "##pj_%c%d", arr == Arr::U1 ? 'a' : 'b', idx);
+            char raw[24]; snprintf(raw, sizeof(raw), "%s[%d]  +0x%02X", arr == Arr::U1 ? "u1" : "u2", idx, off);
+            snprintf(tipBuf, sizeof(tipBuf), "%s\n%s", raw, f ? f->tip : "Always 0 in observed data.");
+            const char* lbl = f ? f->name : raw;
+            const bool hex = !f || f->kind == Kind::Hex;
+            const bool chg = hex ? RowHexCompact32Edit(id, lbl, v, FieldTooltip{ tipBuf })
+                                 : RowU32Edit(id, lbl, v, FieldTooltip{ tipBuf });
+            if (chg) touched();
+        };
+        auto hintRow = [&](const char* hint) {          // green decoded line, like the param labels
+            if (!hint) return;
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(1);
+            ImGui::TextColored(kGreen, "%s", hint);
+        };
+
+        // ---- Card 2: projectile fields ----
+        if (beginCard("##pj_c2"))
+        {
+            if (beginFieldTable("##pj_main"))
+            {
+                for (const Field& f : kFields)
+                {
+                    if (f.group != Group::Main) continue;
+                    fieldRow(&f, f.arr, f.idx);
+                    if (f.arr == Arr::U1 && f.idx == 0)  hintRow(TypeHint(p.u1[0]));
+                    if (f.arr == Arr::U1 && f.idx == 10 && p.u1[10] >= kLifetimeInfinite) hintRow("infinite (never counts down)");
+                }
+                ImGui::EndTable();
+            }
+        }
+        endCard();
+
+        // ---- Card 3: reactions ----
+        if (beginCard("##pj_c3"))
+        {
+            ImGui::TextDisabled("reactions (end events)");
+            if (beginFieldTable("##pj_reac"))
+            {
+                for (const Field& f : kFields)
+                {
+                    if (f.group != Group::Reaction) continue;
+                    fieldRow(&f, f.arr, f.idx);
+                    const size_t n = strlen(f.name);
+                    if (n > 5 && strcmp(f.name + n - 5, ".kind") == 0) hintRow(ReactionKindHint(p.u1[f.idx]));
+                }
+                ImGui::EndTable();
+            }
+        }
+        endCard();
+
+        // ---- Card 4: other fields (collapsed by default) ----
+        if (beginCard("##pj_c4"))
+        {
+            if (ImGui::TreeNodeEx("other fields##pj_other", ImGuiTreeNodeFlags_SpanAvailWidth))
+            {
+                if (beginFieldTable("##pj_other_t"))
+                {
+                    for (const Field& f : kFields)
+                        if (f.group == Group::Unknown) fieldRow(&f, f.arr, f.idx);
+                    for (int n = 0; n < 36; ++n) if (!Find(Arr::U1, n)) fieldRow(nullptr, Arr::U1, n);
+                    for (int n = 0; n < 16; ++n) if (!Find(Arr::U2, n)) fieldRow(nullptr, Arr::U2, n);
+                    ImGui::EndTable();
+                }
+                ImGui::TreePop();
+            }
+        }
+        endCard();
     }
     ImGui::EndChild();
 
@@ -7278,9 +7411,11 @@ void MovesetEditorWindow::RenderSubWin_ReferenceFinder()
                       ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoDocking))
     { ImGui::End(); return; }
 
+    const int rfPendingTab = m_refFinder.pendingTab;
+    m_refFinder.pendingTab = -1;
     if (ImGui::BeginTabBar("##rftabs"))
     {
-        if (ImGui::BeginTabItem("Move"))
+        if (ImGui::BeginTabItem("Move", nullptr, rfPendingTab == 0 ? ImGuiTabItemFlags_SetSelected : 0))
         {
             ImGui::SetNextItemWidth(200.0f);
             bool doFind = ImGui::InputText("##rfmoveinput", m_refFinder.inputBuf,
@@ -7497,6 +7632,107 @@ void MovesetEditorWindow::RenderSubWin_ReferenceFinder()
                     }
                 }
 
+                ImGui::EndChild();
+            }
+
+            ImGui::EndTabItem();
+        }
+
+        // ---- Projectile: which property lists (0x827b) and moves fire a projectile ----
+        if (ImGui::BeginTabItem("Projectile", nullptr, rfPendingTab == 1 ? ImGuiTabItemFlags_SetSelected : 0))
+        {
+            ImGui::SetNextItemWidth(200.0f);
+            bool doFind = ImGui::InputText("##rfprojinput", m_refFinder.projBuf, sizeof(m_refFinder.projBuf),
+                                           ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CharsDecimal);
+            ImGui::SameLine();
+            doFind |= ImGui::Button("Find##rfprojfind");
+            doFind |= m_refFinder.projAutoFind;
+            m_refFinder.projAutoFind = false;
+
+            if (doFind)
+            {
+                m_refFinder.projResults.clear();
+                m_refFinder.projSearched = true;
+                m_refFinder.projTarget   = -1;
+                char* end = nullptr;
+                long v = strtol(m_refFinder.projBuf, &end, 10);
+                if (end != m_refFinder.projBuf && v >= 0 && (size_t)v < m_data.projectileBlock.size())
+                    m_refFinder.projTarget = (int)v;
+
+                if (m_refFinder.projTarget >= 0)
+                {
+                    const uint32_t tgt    = (uint32_t)m_refFinder.projTarget;
+                    const uint32_t reqEnd = (uint32_t)GameStatic::Get().data.reqListEnd;
+                    const std::vector<ParsedExtraProp>* blocks[3] = {
+                        &m_data.extraPropBlock, &m_data.startPropBlock, &m_data.endPropBlock };
+                    for (int li = 0; li < 3; ++li)
+                    {
+                        const auto& blk = *blocks[li];
+                        uint32_t g = 0, gStart = 0;
+                        for (uint32_t i = 0; i < (uint32_t)blk.size(); ++i) {
+                            const auto& e = blk[i];
+                            const bool term = (li == 0) ? (e.type == 0 && e.id == 0) : (e.id == reqEnd);
+                            if (term) { ++g; gStart = i + 1; continue; }
+                            if (e.id == kPropProjectileSpawn && e.value == tgt)
+                                m_refFinder.projResults.push_back({ li, i, g, gStart, {} });
+                        }
+                    }
+                    for (auto& h : m_refFinder.projResults)
+                        for (int mi = 0; mi < (int)m_data.moves.size(); ++mi) {
+                            const auto& mv = m_data.moves[mi];
+                            const uint32_t idx = h.list == 0 ? mv.extra_prop_idx
+                                               : h.list == 1 ? mv.start_prop_idx : mv.end_prop_idx;
+                            if (idx == h.groupFirst) h.owningMoves.push_back(mi);
+                        }
+                }
+            }
+
+            ImGui::Separator();
+
+            if (!m_refFinder.projSearched)
+                ImGui::TextDisabled("Enter a projectile index and press Find.");
+            else if (m_refFinder.projTarget < 0)
+                ImGui::TextDisabled("Invalid input.");
+            else if (m_refFinder.projResults.empty())
+                ImGui::TextDisabled("No property 0x827b fires projectile #%d.", m_refFinder.projTarget);
+            else
+            {
+                ImGui::BeginChild("##rfprojresults", ImVec2(0.0f, 0.0f), false);
+                static const char* kListName[3] = { "Extra Property", "Start Property", "End Property" };
+                int lastList = -1;
+                for (int ri = 0; ri < (int)m_refFinder.projResults.size(); ++ri)
+                {
+                    const auto& h = m_refFinder.projResults[ri];
+                    if (h.list != lastList) {
+                        if (lastList >= 0) ImGui::Spacing();
+                        ImGui::TextDisabled("--- %ss ---", kListName[h.list]);
+                        lastList = h.list;
+                    }
+                    const uint32_t A = h.groupFirst, B = h.blockIdx - h.groupFirst, C = h.blockIdx;
+                    ImGui::Text("  %s List ID : %u | Item Idx : %u | Absolute ID : %u", kListName[h.list], A, B, C);
+                    ImGui::SameLine();
+                    char goId[32]; snprintf(goId, sizeof(goId), "Go >##rfpjgo%d", ri);
+                    if (ImGui::SmallButton(goId))
+                    {
+                        TwoLevelSel& s = h.list == 0 ? m_propertiesWin.epSel
+                                       : h.list == 1 ? m_propertiesWin.spSel : m_propertiesWin.npSel;
+                        s.outer = (int)h.groupOuter; s.inner = (int)B; s.scrollOuter = true;
+                        m_propertiesWin.open         = true;
+                        m_propertiesWin.pendingFocus = true;
+                        m_propertiesWin.pendingTab   = h.list;
+                    }
+                    if (!h.owningMoves.empty()) {
+                        ImGui::Indent(16.0f);
+                        ImGui::TextDisabled("-> Referenced Move :");
+                        for (int mi : h.owningMoves) {
+                            ImGui::Text("    - %s", m_data.moves[mi].displayName.c_str());
+                            ImGui::SameLine();
+                            char mvGoId[40]; snprintf(mvGoId, sizeof(mvGoId), "Go >##rfpjmv%d_%d", ri, mi);
+                            if (ImGui::SmallButton(mvGoId)) { m_selectedIdx = mi; m_moveListScrollPending = true; }
+                        }
+                        ImGui::Unindent(16.0f);
+                    }
+                }
                 ImGui::EndChild();
             }
 

@@ -1753,6 +1753,18 @@ void FixupRef_Input(MotbinData& d, uint32_t pos, bool ins) {
     for (auto& s : d.inputSequenceBlock) AdjRef(s.input_start_idx, pos, ins);
 }
 
+void FixupRef_Projectile(MotbinData& d, uint32_t pos, bool ins) {
+    for (auto& e : d.extraPropBlock) if (e.id == kPropProjectileSpawn) AdjRef(e.value, pos, ins);
+    for (auto& e : d.startPropBlock) if (e.id == kPropProjectileSpawn) AdjRef(e.value, pos, ins);
+    for (auto& e : d.endPropBlock)   if (e.id == kPropProjectileSpawn) AdjRef(e.value, pos, ins);
+}
+
+void SwapRefs_Projectile(MotbinData& d, uint32_t a, uint32_t b) {
+    for (auto& e : d.extraPropBlock) if (e.id == kPropProjectileSpawn) SwapRef(e.value, a, b);
+    for (auto& e : d.startPropBlock) if (e.id == kPropProjectileSpawn) SwapRef(e.value, a, b);
+    for (auto& e : d.endPropBlock)   if (e.id == kPropProjectileSpawn) SwapRef(e.value, a, b);
+}
+
 void SwapRefs_ReactionList(MotbinData& d, uint32_t a, uint32_t b) {
     for (auto& h : d.hitConditionBlock) SwapRef(h.reaction_list_idx, a, b);
 }
@@ -1855,5 +1867,12 @@ uint32_t CountRefs_ThrowExtra(const MotbinData& d, uint32_t pos) {
 uint32_t CountRefs_Input(const MotbinData& d, uint32_t pos) {
     uint32_t n = 0;
     for (auto& s : d.inputSequenceBlock) if (s.input_start_idx == pos) ++n;
+    return n;
+}
+uint32_t CountRefs_Projectile(const MotbinData& d, uint32_t pos) {
+    uint32_t n = 0;
+    for (auto& e : d.extraPropBlock) if (e.id == kPropProjectileSpawn && e.value == pos) ++n;
+    for (auto& e : d.startPropBlock) if (e.id == kPropProjectileSpawn && e.value == pos) ++n;
+    for (auto& e : d.endPropBlock)   if (e.id == kPropProjectileSpawn && e.value == pos) ++n;
     return n;
 }

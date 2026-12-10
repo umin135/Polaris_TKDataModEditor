@@ -426,6 +426,9 @@ void FixupRef_EndProp      (MotbinData& d, uint32_t pos, bool isInsert, bool kee
 void FixupRef_Voiceclip    (MotbinData& d, uint32_t pos, bool isInsert, bool keepEqual = false);
 void FixupRef_ThrowExtra   (MotbinData& d, uint32_t pos, bool isInsert, bool keepEqual = false);
 void FixupRef_Input        (MotbinData& d, uint32_t pos, bool isInsert);
+// Projectiles are referenced by property 0x827b (params[0] = projectile index) in the
+// extra / start / end property lists.
+void FixupRef_Projectile   (MotbinData& d, uint32_t pos, bool isInsert);
 
 // Swap two references (ref==a -> b and ref==b -> a). Used to reorder a flat,
 // individually-referenced list (reactions/pushbacks/etc.) while keeping references valid.
@@ -437,6 +440,7 @@ void SwapRefs_Pushback     (MotbinData& d, uint32_t a, uint32_t b);
 void SwapRefs_PushbackExtra(MotbinData& d, uint32_t a, uint32_t b);
 void SwapRefs_Voiceclip    (MotbinData& d, uint32_t a, uint32_t b);
 void SwapRefs_CancelExtra  (MotbinData& d, uint32_t a, uint32_t b);
+void SwapRefs_Projectile   (MotbinData& d, uint32_t a, uint32_t b);
 
 // Reference-count helpers: how many dependents point at pos in that block?
 uint32_t CountRefs_Requirement  (const MotbinData& d, uint32_t pos);
@@ -453,3 +457,7 @@ uint32_t CountRefs_EndProp      (const MotbinData& d, uint32_t pos);
 uint32_t CountRefs_Voiceclip    (const MotbinData& d, uint32_t pos);
 uint32_t CountRefs_ThrowExtra   (const MotbinData& d, uint32_t pos);
 uint32_t CountRefs_Input        (const MotbinData& d, uint32_t pos);
+uint32_t CountRefs_Projectile   (const MotbinData& d, uint32_t pos);
+
+// Property id whose params[0] is a projectile index.
+static constexpr uint32_t kPropProjectileSpawn = 0x827b;

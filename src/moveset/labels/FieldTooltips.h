@@ -220,9 +220,9 @@ namespace FieldTT
 
     // ── Projectile ───────────────────────────────────────────────────────────
     namespace Projectile {
-        static constexpr FieldTooltip HitCondition = { "" };
-        static constexpr FieldTooltip Cancel       = { "" };
-        // U1[N] / U2[N] use dynamic snprintf labels; no per-index entries here.
+        static constexpr FieldTooltip HitCondition = { "+0x90  Hit condition list used when the projectile hits (-1 = none)." };
+        static constexpr FieldTooltip Cancel       = { "+0x98  Cancel list of the projectile (-1 = none)." };
+        // u1[] / u2[] names and tooltips live in ProjectileFields.h (table-driven).
     } // namespace Projectile
 
     // ── Throw ─────────────────────────────────────────────────────────────────

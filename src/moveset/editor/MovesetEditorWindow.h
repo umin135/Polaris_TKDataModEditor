@@ -98,6 +98,21 @@ public:
             std::vector<int> owningMoves; // move indices whose cancel list contains this hit
         };
         std::vector<Hit> results;
+
+        // Projectile tab: properties 0x827b (params[0] = projectile index) and their moves.
+        char projBuf[16]    = {};
+        int  projTarget     = -1;
+        bool projSearched   = false;
+        bool projAutoFind   = false;   // run the search on the next frame (set by the Projectiles window)
+        int  pendingTab     = -1;      // -1 none, 0 Move, 1 Projectile
+        struct ProjHit {
+            int      list;             // 0 extra, 1 start, 2 end property list
+            uint32_t blockIdx;         // absolute index in that property block
+            uint32_t groupOuter;       // property list number (for navigation)
+            uint32_t groupFirst;       // first block index of that list
+            std::vector<int> owningMoves;
+        };
+        std::vector<ProjHit> projResults;
     };
 
     struct PropertiesWinState {

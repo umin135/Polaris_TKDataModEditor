@@ -248,6 +248,7 @@ if "$(Configuration)|$(Platform)"=="Release|x64" xcopy /Y /E /Q "$(OutDir)res\" 
     <ClInclude Include="src\moveset\data\EffectManifest.h" />
     <ClInclude Include="src\moveset\data\MiniJson.h" />
     <ClInclude Include="src\moveset\data\UePackageIndex.h" />
+    <ClInclude Include="src\moveset\labels\ProjectileFields.h" />
     <ClInclude Include="src\fbsdata\data\ModData.h" />
     <ClInclude Include="src\fbsdata\data\ExternalItemIdIndex.h" />
     <ClInclude Include="src\fbsdata\data\FieldNames.h" />
